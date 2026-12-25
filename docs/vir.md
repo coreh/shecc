@@ -222,6 +222,13 @@ merges, effects, and ABI information are represented alongside those values.
   boundaries. The frontend applies C integer promotions before arithmetic.
   Pointer loads retain pointer type; ABI metadata retains integer signedness
   and `_Bool` identity.
+- Floating values are i32 (`float`) and i64 (`double`) bit patterns, so they
+  share moves, loads, stores, calls, and allocation with integers. The
+  operations from `VIR_OP_SITOF` to `VIR_OP_FLE` interpret them. They are
+  pure, and integer rewrites such as identity removal or constant folding
+  never apply to them, because signed zeros, NaN, and rounding would make the
+  results differ. The parser folds floating constant
+  expressions with the integer-only arithmetic in `frontend/floating.c`.
 - Source variables, SSA values, physical storage, and analysis data have
   separate identities. Dominance, loops, SCCP, GVN, liveness, and allocation
   tables belong to their passes and are invalidated after relevant CFG changes.
@@ -384,6 +391,7 @@ types, use-def links, edges, and ordered effects.
 | --- | --- |
 | `make check-vir-core` | Builders, core invariants, and transformations. |
 | `make check-vir-essential` | Integer strength reduction, affine recurrences, tail recursion, and pure leaf inlining. |
+| `make check-floating-fold` | The compiler's own floating arithmetic and literals against the host's. |
 | `make check-vir-lower` | Shared allocation and lowering invariants, plus an executable smoke test for the configured target. |
 | `make check-vir` | Core, frontend, optimization policy, self-hosted VIR, fuzzing, and sanitizer gates. |
 | `make check` | Full configured-target stage 0/2 behavior, ABI, and VIR checks. |

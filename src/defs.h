@@ -378,6 +378,25 @@ typedef enum {
     /* data type conversion */
     OP_trunc,
     OP_sign_ext,
+
+    /* IEEE 754 machine operations on values held in general registers: a float
+     * in one word, a double in two on a 32-bit target. The parser spells them
+     * as the operators above, with operands of floating type.
+     */
+    OP_fadd,
+    OP_fsub,
+    OP_fmul,
+    OP_fdiv,
+    OP_feq,
+    OP_flt,
+    OP_fle,
+    OP_int_to_float,
+    OP_uint_to_float,
+    OP_float_to_int,
+    OP_float_to_uint,
+    OP_float_widen,
+    OP_float_narrow,
+
     OP_cast
 } opcode_t;
 
@@ -560,6 +579,12 @@ struct var {
     bool is_ternary_ret;
     bool is_logical_ret;
     bool is_const; /* whether a constant representaion or not */
+
+    /* A temporary with a floating value known at compile time, its bits in
+     * init_val and init_val_hi. It is kept apart from is_const, which marks an
+     * integer constant to the many readers that fold or require one.
+     */
+    bool is_floating_constant;
 
     /* The value of an assignment expression, read back from the object the
      * assignment stored. C11 6.5.16p3 permits that read without requiring it,

@@ -49,6 +49,7 @@ static var_t *scale_pointer_index(block_t *parent,
     var_t *scale;
     var_t *result;
 
+    reject_floating_operand(index);
     if (stride == 1)
         return index;
     type_t *index_type = integer_promoted_type(index);
@@ -829,7 +830,7 @@ static void read_compound_literal_operand(block_t *parent,
                tn->type->base_type == TYPE_short ||
                tn->type->base_type == TYPE_char ||
                tn->type->base_type == TYPE_long ||
-               tn->type->base_type == TYPE_long_long) {
+               tn->type->base_type == TYPE_long_long || tn->type->is_floating) {
         /* Handle empty compound literals */
         if (lex_peek(T_close_curly, NULL)) {
             /* Empty compound literal: (int){} */
@@ -1010,6 +1011,28 @@ static void read_cast_operand(block_t *parent,
     if (tn->type->func_signature || tn->func_signature)
         expr_var = materialize_function_designator(parent, bb, expr_var);
 
+    /* The value of a cast is not an lvalue, so one that changes nothing still
+     * names a temporary of its own.
+     */
+    if ((is_floating_value(expr_var) &&
+         (tn->type != TY_void || tn->ptr_level || tn->func_signature)) ||
+        (tn->type->is_floating && !tn->ptr_level && !tn->type->ptr_level &&
+         !tn->func_signature)) {
+        var_t *converted;
+
+        if (tn->ptr_level || tn->func_signature)
+            error_at("Incompatible types in floating point conversion",
+                     cur_token_loc());
+        converted = convert_floating(parent, bb, expr_var, tn->type);
+        if (converted == expr_var && !expr_var->is_floating_constant) {
+            converted = require_temp_typed_var(parent, tn->type);
+            add_insn(parent, *bb, OP_assign, converted, expr_var, NULL, 0,
+                     NULL);
+        }
+        opstack_push(converted);
+        return;
+    }
+
     /* Create variable for cast result */
     var_t *cast_var =
         require_temp_typed_ptr_var(parent, tn->type, tn->ptr_level);
@@ -1141,7 +1164,7 @@ static void read_parenthesized_operand(block_t *parent, basic_block_t **bb)
     paren_type_name_t tn = {0};
 
     if (floating_type_starts_here())
-        error_at("Floating point types are not yet supported", cur_token_loc());
+        require_floating_support();
 
     /* Look ahead to see if we have a type name followed by ")". The shared
      * specifier reader accepts the scalar words and qualifiers in any order;
@@ -1173,8 +1196,7 @@ static void read_parenthesized_operand(block_t *parent, basic_block_t **bb)
 
     if (type) {
         if (type->is_floating)
-            error_at("Floating point types are not yet supported",
-                     cur_token_loc());
+            require_floating_support();
 
         /* A qualifier may also follow a record, enum or typedef name; restrict
          * qualifies a pointer typedef.
@@ -1294,11 +1316,17 @@ static void read_integer_unary_operand(block_t *parent,
                      ? "unary minus requires an arithmetic operand"
                      : "bitwise complement requires an integer operand",
                  cur_token_loc());
+    if (op == OP_bit_not)
+        reject_floating_operand(rs1);
     rs1 = integer_promote_operand(parent, bb, rs1);
 
     vd = require_temp_var(parent);
     vd->type = rs1->type;
-    if (rs1->is_const && !rs1->ptr_level && !rs1->is_global) {
+    if (rs1->is_floating_constant) {
+        negate_floating_constant(vd, rs1);
+        opstack_push(vd);
+        add_insn(parent, *bb, OP_load_constant, vd, NULL, NULL, 0, NULL);
+    } else if (rs1->is_const && !rs1->ptr_level && !rs1->is_global) {
         vd->is_const = true;
         vd->init_val = op == OP_negate ? -rs1->init_val : ~rs1->init_val;
         vd->init_val_hi = op == OP_negate
@@ -1415,8 +1443,7 @@ static void read_expr_operand_body(block_t *parent, basic_block_t **bb)
         read_wchar_param(parent, *bb);
 
     else if (lex_peek(T_floating, NULL))
-        error_at("Floating point literals are not yet supported",
-                 cur_token_loc());
+        read_floating_param(parent, *bb);
 
     else if (lex_peek(T_numeric, NULL) && cur_token->next->next &&
              cur_token->next->next->kind == T_open_square) {
@@ -1884,6 +1911,9 @@ void handle_pointer_arithmetic(block_t *parent,
     rs1 = decay_function_pointer_array(parent, bb, rs1);
     rs2 = decay_function_pointer_array(parent, bb, rs2);
 
+    reject_floating_operand(rs1);
+    reject_floating_operand(rs2);
+
     /* Functions are not objects, so no form of C99 pointer arithmetic may use a
      * function pointer. Keep this before the add/sub split below: only the
      * subtraction path performs the more specific compatible-pointee check.
@@ -2103,12 +2133,26 @@ void mark_var_mutated(var_t *var)
         var->is_const = false;
 }
 
-/* The integer ranks currently represented by shecc are int, long (both 32-bit),
+/* The common type of the usual arithmetic conversions.
+ *
+ * The integer ranks currently represented by shecc are int, long (both 32-bit),
  * and long long (64-bit). Equal representation widths do not merge int and
  * long: C99 still gives long the higher rank.
  */
 type_t *integer_common_type(const var_t *left, const var_t *right)
 {
+    /* A floating operand decides the type: the longer of two (C99 6.3.1.8). */
+    if (is_floating_value(left) || is_floating_value(right)) {
+        const type_t *type = is_floating_value(left) ? left->type : NULL;
+
+        if (is_floating_value(right) &&
+            (!type || right->type->base_type > type->base_type))
+            type = right->type;
+        return type->base_type == TYPE_float    ? TY_float
+               : type->base_type == TYPE_double ? TY_double
+                                                : TY_long_double;
+    }
+
     /* The current type lattice has a 32-bit int/long tier and a distinct 64-bit
      * long-long tier. A 64-bit signed operand can represent every 32-bit
      * unsigned value; an unsigned 64-bit operand wins at its rank.
@@ -2180,6 +2224,17 @@ void normalize_integer_binary_operands(block_t *parent,
 {
     type_t *common;
 
+    if (is_floating_value(left[0]) || is_floating_value(right[0])) {
+        if (op != OP_add && op != OP_sub && op != OP_mul && op != OP_div &&
+            !op_is_comparison(op))
+            error_at("Operand of floating type requires an integer value",
+                     cur_token_loc());
+        common = integer_common_type(*left, *right);
+        left[0] = convert_floating(parent, bb, left[0], common);
+        right[0] = convert_floating(parent, bb, right[0], common);
+        return;
+    }
+
     if (op == OP_lshift || op == OP_rshift)
         return;
 
@@ -2221,7 +2276,11 @@ static var_t *emit_binary_result(block_t *parent,
 {
     var_t *result = require_temp_var(parent);
     result->type = result_type;
-    add_insn(parent, *bb, op, result, left, right, 0, NULL);
+    if (is_floating_value(left) && is_floating_value(right) &&
+        fold_floating_binary(result, op, left, right))
+        add_insn(parent, *bb, OP_load_constant, result, NULL, NULL, 0, NULL);
+    else
+        add_insn(parent, *bb, op, result, left, right, 0, NULL);
     return result;
 }
 
@@ -2635,7 +2694,21 @@ static bool lvalue_is_wide_integer(const lvalue_t *lvalue)
 
     return !level && !lvalue->is_func && lvalue->type &&
            !lvalue->type->ptr_level && !is_record_type(lvalue->type) &&
-           lvalue->type->size > TY_int->size;
+           !lvalue->type->is_floating && lvalue->type->size > TY_int->size;
+}
+
+/* The type in which ++ and -- on @lvalue compute. The int step converts to a
+ * floating one as part of the operation.
+ */
+static type_t *lvalue_update_type(const lvalue_t *lvalue)
+{
+    int level =
+        lvalue->is_reference ? lvalue->value_ptr_level : lvalue->ptr_level;
+    bool is_floating = !level && !lvalue->is_func && lvalue->type &&
+                       !lvalue->type->ptr_level && lvalue->type->is_floating;
+
+    return is_floating || lvalue_is_wide_integer(lvalue) ? lvalue->type
+                                                         : TY_int;
 }
 
 /* Whether ++ and -- on @lvalue update a _Bool object. */
@@ -2746,6 +2819,8 @@ static var_t *store_addressed_assignment(block_t *parent,
                                          bool use_resize_to)
 {
     if (is_bitfield(target->decl)) {
+        if (is_floating_value(value))
+            value = convert_floating(parent, bb, value, target->type);
         write_bitfield_value(parent, bb, address, value, target->decl);
         return value;
     }
@@ -2912,9 +2987,8 @@ static void lower_lvalue_tail(lvalue_t *lvalue,
             rs1 = opstack_pop();
         else
             rs1 = operand_stack[operand_stack_idx - 1];
-        vd = emit_binary_result(
-            parent, bb, prefix_op, rs1, rs2,
-            lvalue_is_wide_integer(lvalue) ? lvalue->type : TY_int);
+        vd = emit_binary_result(parent, bb, prefix_op, rs1, rs2,
+                                lvalue_update_type(lvalue));
 
         if (lvalue->is_reference) {
             rs1 = vd;
@@ -3012,8 +3086,8 @@ static void lower_lvalue_tail(lvalue_t *lvalue,
             vd->type = lvalue->type;
             vd->ptr_level = var->ptr_level;
             copy_pointee_array_shape(vd, var);
-        } else if (lvalue_is_wide_integer(lvalue))
-            vd->type = lvalue->type;
+        } else
+            vd->type = lvalue_update_type(lvalue);
         add_insn(parent, *bb, postfix_op, vd, lvalue->is_reference ? rs1 : t,
                  rs2, 0, NULL);
 
@@ -4001,6 +4075,8 @@ static void read_ternary_operation_body(block_t *parent, basic_block_t **bb)
          * 6.5.15p6). An array operand converts to a pointer to its element.
          */
         var_t *pointer_value = true_ptr_like ? true_val : false_val;
+        reject_floating_operand(true_val);
+        reject_floating_operand(false_val);
         if (true_val->is_void_null_pointer && false_ptr_like)
             pointer_value = false_val;
 
@@ -4169,6 +4245,8 @@ bool read_body_assignment(var_t *var,
                 rs2 = vd;
                 rs1 = opstack_pop();
                 vd = require_temp_var(parent);
+                if (is_floating_value(rs1))
+                    vd->type = rs1->type;
                 add_insn(parent, *bb, op, vd, rs1, rs2, 0, NULL);
 
                 if (lvalue.is_reference)

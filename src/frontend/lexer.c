@@ -691,9 +691,8 @@ token_t *lex_number(strbuf_t *buf, source_location_t *loc, char ch)
             }
         }
 
-        /* Decimal floating forms are admitted lexically now. They retain the
-         * original spelling as payload; semantic float types/lowering remain
-         * deliberately outside this lexer stage.
+        /* A floating constant keeps its original spelling as payload.
+         * fp_from_literal() converts it once the parser knows its type.
          */
         if (ch == '.') {
             is_floating = true;

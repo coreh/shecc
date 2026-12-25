@@ -230,6 +230,19 @@ static const unsigned short op_properties[] = {
     OP_PROPERTY(OP_negate, OP_DEST(OP_COPY_FUSE(OP_UNARY)))
     OP_PROPERTY(OP_trunc, OP_DEST(OP_COPY(OP_SRC0_REG)))
     OP_PROPERTY(OP_sign_ext, OP_DEST(OP_COPY(OP_SRC0_REG)))
+    OP_PROPERTY(OP_fadd, OP_DEST(OP_SRC0_REG | OP_SRC1_REG))
+    OP_PROPERTY(OP_fsub, OP_DEST(OP_SRC0_REG | OP_SRC1_REG))
+    OP_PROPERTY(OP_fmul, OP_DEST(OP_SRC0_REG | OP_SRC1_REG))
+    OP_PROPERTY(OP_fdiv, OP_DEST(OP_SRC0_REG | OP_SRC1_REG))
+    OP_PROPERTY(OP_feq, OP_DEST(OP_SRC0_REG | OP_SRC1_REG))
+    OP_PROPERTY(OP_flt, OP_DEST(OP_SRC0_REG | OP_SRC1_REG))
+    OP_PROPERTY(OP_fle, OP_DEST(OP_SRC0_REG | OP_SRC1_REG))
+    OP_PROPERTY(OP_int_to_float, OP_DEST(OP_SRC0_REG))
+    OP_PROPERTY(OP_uint_to_float, OP_DEST(OP_SRC0_REG))
+    OP_PROPERTY(OP_float_to_int, OP_DEST(OP_SRC0_REG))
+    OP_PROPERTY(OP_float_to_uint, OP_DEST(OP_SRC0_REG))
+    OP_PROPERTY(OP_float_widen, OP_DEST(OP_SRC0_REG))
+    OP_PROPERTY(OP_float_narrow, OP_DEST(OP_SRC0_REG))
     OP_PROPERTY(OP_cast, OP_DEST(OP_SRC0_REG))
 };
 /* clang-format on */
@@ -795,6 +808,19 @@ static opcode_t vir_machine_opcode(vir_opcode_t opcode)
         MAP(TRUNC, trunc);
         MAP(SEXT, sign_ext);
         MAP(ZEXT, sign_ext);
+        MAP(FADD, fadd);
+        MAP(FSUB, fsub);
+        MAP(FMUL, fmul);
+        MAP(FDIV, fdiv);
+        MAP(FEQ, feq);
+        MAP(FLT, flt);
+        MAP(FLE, fle);
+        MAP(SITOF, int_to_float);
+        MAP(UITOF, uint_to_float);
+        MAP(FTOSI, float_to_int);
+        MAP(FTOUI, float_to_uint);
+        MAP(FWIDEN, float_widen);
+        MAP(FNARROW, float_narrow);
         MAP(PTRTOINT, cast);
         MAP(INTTOPTR, cast);
     default:

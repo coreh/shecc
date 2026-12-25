@@ -49,6 +49,11 @@ PTR_SZ=$(sed -n 's/^#define PTR_SIZE \([0-9]*\).*/\1/p' \
     "$TESTS_DIR/../config" 2> /dev/null | head -1)
 [ -n "${PTR_SZ}" ] || PTR_SZ=4
 
+# RISC-V is the only target that lowers floating types so far.
+HAS_FLOATING=0
+grep -q '^#define ELF_MACHINE 0xf3' "$TESTS_DIR/../config" 2> /dev/null &&
+    HAS_FLOATING=1
+
 # Variadic arguments occupy one pointer-sized slot each, so an int-based walk
 # over them advances this many int elements per argument: 1 on the 32-bit
 # targets, 2 on LP64.
@@ -504,6 +509,17 @@ function try_compile_error_message()
         ((PASSED_TESTS++))
         ((CATEGORY_PASSED["$CURRENT_CATEGORY"]++))
         show_progress
+    fi
+}
+
+# A program that only needs a floating type: rejected by name on a target
+# without floating point, and compiled on one with it.
+function try_floating_unsupported()
+{
+    if [ "$HAS_FLOATING" = "1" ]; then
+        try_compile_flag ""
+    else
+        try_compile_error_message "Floating point types are not yet supported"
     fi
 }
 
@@ -1404,28 +1420,28 @@ EOF
 # Category: Basic Literals and Constants
 begin_category "Literals and Constants" "Testing integer, character, and string literals"
 
-try_compile_error << EOF
+try_floating_unsupported << EOF
 int main(void) { return 1.5; }
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 int main(void) { return 1e3; }
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 int main(void) { return .5; }
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 int main(void) { return 0x1p3; }
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 int main(void) { return 3.25F; }
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 int main(void) { return 0x1.8p+2L; }
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 int main(void) { return 0x.8p2; }
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 int main(void) { return 0x.ABp2; }
 EOF
 try_compile_error << EOF
@@ -1474,10 +1490,10 @@ try_compile_error_message "Maximum number of types exceeded" << EOF
 struct deep { $(printf 'struct { %.0s' {1..600}) int x; $(printf '} m;%.0s' {1..600}) };
 int main(void) { return 0; }
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 int main(void) { return 08.5; }
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 #define FLOAT_MACRO 1.25e+1F
 int main(void) { return FLOAT_MACRO; }
 EOF
@@ -1489,13 +1505,13 @@ EOF
 try_compile_error << EOF
 int float;
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 double value;
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 int main(void) { float value; return 0; }
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 int main(void) { return (float)1; }
 EOF
 try_ "$((4 + 8 + (PTR_SZ == 8 ? 16 : 8) + PTR_SZ))" << EOF
@@ -1519,15 +1535,15 @@ EOF
 try_compile_error << EOF
 int main(void) { return sizeof(long float); }
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 typedef float float_alias;
 float_alias value;
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 typedef double double_alias;
 int identity(double_alias value) { return 0; }
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 typedef float float_alias;
 int main(void) { return (float_alias)1; }
 EOF
@@ -1854,7 +1870,7 @@ int nested_unbraced_hyperplane(void) {
 int main(void) { return nested_unbraced_hyperplane(); }
 EOF
 
-try_ 1 << EOF
+try_floating_unsupported << EOF
 int type_only_float_parameter = sizeof(int (*)(double));
 double still_an_unsupported_object;
 EOF
@@ -1868,12 +1884,12 @@ int main(void) {
 }
 EOF
 
-try_ 1 << EOF
+try_floating_unsupported << EOF
 typedef int (*float_callback_type)(double);
 double still_an_unsupported_object;
 EOF
 
-try_ 1 << EOF
+try_floating_unsupported << EOF
 typedef int (*float_callback_type)(double);
 float_callback_type still_an_unsupported_callback_object;
 EOF
@@ -1895,13 +1911,13 @@ EOF
 try_compile_error << EOF
 int invalid_global_float_type_size = sizeof(unsigned double);
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 int identity(float value) { return 0; }
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 int identity(long double value) { return 0; }
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 long double value;
 EOF
 try_compile_error << EOF
@@ -1910,7 +1926,7 @@ EOF
 try_compile_error << EOF
 int _Imaginary;
 EOF
-try_compile_error << EOF
+try_floating_unsupported << EOF
 #define FLOAT_TYPE float
 FLOAT_TYPE value;
 EOF
@@ -30350,8 +30366,8 @@ int bad(int count, ...) {
 EOF
 
 # A va_arg type name reads its specifiers like any other type name: in any
-# order, through a block-scope typedef, and without a floating type, which would
-# enter the integer-only argument ABI however it is spelled.
+# order, through a block-scope typedef, and with a floating type only on a target
+# that lowers one.
 try_ 42 << EOF
 #include <stdarg.h>
 int pick(int count, ...) {
@@ -30365,7 +30381,7 @@ int pick(int count, ...) {
 }
 int main(void) { return pick(2, (long long) 2, 40); }
 EOF
-try_compile_error_message "Floating point types are not yet supported" << EOF
+try_floating_unsupported << EOF
 #include <stdarg.h>
 int bad(int count, ...) {
     va_list ap;
@@ -30374,9 +30390,9 @@ int bad(int count, ...) {
     return 0;
 }
 EOF
-try_compile_error_message "Floating point types are not yet supported" << EOF
+try_floating_unsupported << EOF
 #include <stdarg.h>
-typedef float real;
+typedef long double real;
 int bad(int count, ...) {
     va_list ap;
     va_start(ap, count);
@@ -31147,6 +31163,83 @@ int main(void)
     return strcmp(buf, "5 10000000000 200") != 0;
 }
 EOF
+
+begin_category "Floating point" "float and double, where the target lowers them"
+
+if [ "$HAS_FLOATING" = "1" ]; then
+    try_file 42 "$(< "$TESTS_DIR/floating.txt")" "$TESTS_DIR/floating.c"
+    try_file 0 "$(< "$TESTS_DIR/floating-printf.txt")" "$TESTS_DIR/floating-printf.c"
+
+    # An exact tie of a hexadecimal conversion rounds to even too, and infinity
+    # and NaN are never padded with zeros.
+    try_output 0 "0x2p+0 0x1p-1 0x1.8p+1 [   inf] [-inf  ] [NAN]" << EOF
+#include <stdio.h>
+int main(void)
+{
+    double zero = 0;
+    printf("%.0a %.0a %.1a ", 1.5, 0.5, 3.0);
+    printf("[%06f] [%-6g] [%F]", 1 / zero, -1 / zero, zero / zero);
+    return 0;
+}
+EOF
+
+    # A 64-bit integer converts to float with a single rounding. Going through a
+    # rounded double would give the neighbour of each of these.
+    try_ 0 << EOF
+int check(long long value, unsigned long long wide, unsigned expected)
+{
+    union { float f; unsigned bits; } from_signed, from_unsigned;
+    from_signed.f = value;
+    from_unsigned.f = wide;
+    return from_signed.bits != expected || from_unsigned.bits != expected;
+}
+int main(void)
+{
+    return check(9007199791611905LL, 9007199791611905ULL, 0x5a000001) +
+           check(9007200328482815LL, 9007200328482815ULL, 0x5a000001) +
+           check(9007200865353729LL, 9007200865353729ULL, 0x5a000002) +
+           check(1LL << 62, 1ULL << 62, 0x5e800000);
+}
+EOF
+
+    # Constant expressions of floating type initialize static objects.
+    try_ 0 << EOF
+#include <float.h>
+double third = 1.0 / 3, sum = 0.1 + 0.2, chosen = 1.5 > 1 ? 2.5 : 1;
+float single = 0.1, half = (float) 1 / 2;
+int truncated = (int) -2.75, compared = 0.5 < 0.25 || 1.0;
+int main(void)
+{
+    static float local[2] = {1.5, -2};
+    double one = 1, three = 3, tenth = 0.1, fifth = 0.2;
+    return third != one / three || sum != tenth + fifth || chosen != 2.5 ||
+           single != (float) tenth || half != 0.5 || truncated != -2 ||
+           !compared || local[0] + local[1] != -0.5 ||
+           1 + DBL_EPSILON == 1 || 1 + DBL_EPSILON / 2 != 1 ||
+           FLT_MAX * 2.0 <= FLT_MAX || DBL_MAX * 2 <= DBL_MAX || FLT_DIG != 6;
+}
+EOF
+
+    for expression in 'd % 2' 'd << 1' '~d' 'd & 1' 'array[d]' '*(array + d)'; do
+        try_compile_error_message "Operand of floating type requires an integer value" << EOF
+int main(void) { double d = 1; int array[2] = {0}; return $expression; }
+EOF
+    done
+    for statement in 'd = pointer' 'd = (double) pointer' 'pointer = (int *) d' \
+        'd = pointer == d'; do
+        try_compile_error_message "Incompatible types in floating point conversion" << EOF
+int main(void) { double d = 1; int *pointer = 0; $statement; return 0; }
+EOF
+    done
+    try_compile_error_message "va_arg cannot request float, which is passed as double" << EOF
+#include <stdarg.h>
+int bad(int count, ...) { va_list ap; va_start(ap, count); return va_arg(ap, float); }
+int main(void) { return 0; }
+EOF
+    try_compile_error_message "switch controlling expression must have integer type" << EOF
+int main(void) { double d = 1; switch (d) { default: return 0; } }
+EOF
+fi
 
 begin_category "GNU preprocessor extensions" "#warning, __COUNTER__ and __builtin_expect"
 

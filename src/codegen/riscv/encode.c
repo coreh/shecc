@@ -50,6 +50,9 @@ typedef enum {
     /* misc */
     rv_lui = 55 /* 0b0110111 */,
     rv_auipc = 23 /* 0b0010111 */,
+    rv_fld = 12295 /* 0b0000111 + (3 << 12) */,
+    rv_fsd = 12327 /* 0b0100111 + (3 << 12) */,
+    rv_op_fp = 83 /* 0b1010011 */,
     rv_ecall = 115 /* 0b1110011 */,
     rv_ebreak = 1048691 /* 0b1110011 + (1 << 20) */,
     /* m */
@@ -263,6 +266,27 @@ RV_INSN_R(__div, rv_div)
 RV_INSN_R(__divu, rv_divu)
 RV_INSN_R(__mod, rv_mod)
 RV_INSN_R(__modu, rv_modu)
+
+/* The F and D extensions, on the scratch registers ft0 and ft1 alone: values
+ * live in general registers, and each operation moves its operands across. An
+ * f register has the number of an x register in the encoding.
+ */
+RV_INSN_I(__fld, rv_fld)
+RV_INSN_S(__fsd, rv_fsd)
+
+/* @op is the funct7 field of the operation on floats and @rm its rounding mode
+ * or comparison; bit 25 selects doubles.
+ */
+static int rv_encode_float(int op,
+                           int rm,
+                           bool is_double,
+                           rv_reg rd,
+                           rv_reg rs1,
+                           rv_reg rs2)
+{
+    return rv_encode_R(rv_op_fp, rd, rs1, rs2) + (rm << 12) +
+           ((unsigned int) (op + is_double) << 25);
+}
 
 #undef RV_INSN_R
 #undef RV_INSN_I

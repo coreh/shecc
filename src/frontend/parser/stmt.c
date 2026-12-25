@@ -50,6 +50,7 @@ void reject_label_followed_by_declaration_in_strict_c99(block_t *parent)
         lex_peek(T_auto, NULL) || lex_peek(T_typedef, NULL) ||
         lex_peek(T_inline, NULL) || lex_peek(T_signed, NULL) ||
         lex_peek(T_unsigned, NULL) || lex_peek(T_long, NULL) ||
+        lex_peek(T_float, NULL) || lex_peek(T_double, NULL) ||
         lex_peek(T_struct, NULL) || lex_peek(T_union, NULL) ||
         lex_peek(T_enum, NULL) ||
         (lex_peek(T_identifier, name) && find_visible_type(name, parent)))
@@ -296,7 +297,7 @@ basic_block_t *handle_switch_statement(block_t *parent, basic_block_t *bb)
      */
     if (!control->type || control->type == TY_void ||
         is_pointer_like_value(control) || control->is_func ||
-        is_record_type(control->type))
+        is_floating_value(control) || is_record_type(control->type))
         error_at("switch controlling expression must have integer type",
                  cur_token_loc());
     control = integer_promote_operand(parent, &bb, control);
@@ -518,9 +519,12 @@ basic_block_t *handle_for_statement(block_t *parent, basic_block_t *bb)
     } else if (!lex_accept(T_semicolon)) {
         saw_decl_specifier = read_block_decl_specifiers(&spec);
 
-        bool has_builtin_type = lex_peek(T_signed, NULL) ||
-                                lex_peek(T_unsigned, NULL) ||
-                                lex_peek(T_long, NULL);
+        if (floating_type_starts_here())
+            require_floating_support();
+        bool has_builtin_type =
+            lex_peek(T_signed, NULL) || lex_peek(T_unsigned, NULL) ||
+            lex_peek(T_long, NULL) || lex_peek(T_float, NULL) ||
+            lex_peek(T_double, NULL);
         bool has_identifier = lex_peek(T_identifier, token);
         bool has_record_type = lex_peek(T_struct, NULL) ||
                                lex_peek(T_union, NULL) ||
@@ -1320,7 +1324,7 @@ basic_block_t *handle_declaration(block_t *parent, basic_block_t *bb)
     read_block_decl_specifiers(&spec);
 
     if (floating_type_starts_here())
-        error_at("Floating point types are not yet supported", cur_token_loc());
+        require_floating_support();
 
     if (lex_peek(T_enum, NULL))
         return handle_enum_statement(parent, bb, &spec);
@@ -1336,9 +1340,11 @@ basic_block_t *handle_declaration(block_t *parent, basic_block_t *bb)
     bool has_signed_keyword = lex_peek(T_signed, NULL);
     bool has_unsigned_keyword = lex_peek(T_unsigned, NULL);
     bool has_long_keyword = lex_peek(T_long, NULL);
+    bool has_floating_keyword =
+        lex_peek(T_float, NULL) || lex_peek(T_double, NULL);
     if (!spec.is_const && !has_identifier && !has_asterisk &&
         !has_record_keyword && !has_signed_keyword && !has_unsigned_keyword &&
-        !has_long_keyword)
+        !has_long_keyword && !has_floating_keyword)
         error_at("Unexpected token", next_token_loc());
 
     /* is it a variable declaration? Special handling when statement starts with
@@ -1370,8 +1376,8 @@ basic_block_t *handle_declaration(block_t *parent, basic_block_t *bb)
             type = NULL;
     } else {
         /* Normal type checking without asterisk */
-        if (lex_peek(T_signed, NULL) || lex_peek(T_unsigned, NULL) ||
-            lex_peek(T_long, NULL)) {
+        if (has_signed_keyword || has_unsigned_keyword || has_long_keyword ||
+            has_floating_keyword) {
             type = TY_int;
         } else {
             /* struct and union declarations were handed to

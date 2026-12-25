@@ -11,6 +11,7 @@
 #   the corpus still compares both levels.
 # Runtime fixtures are separately owned by vir-runtime-workloads.txt.
 tests/arm64-register-memory-unit.c Makefile
+tests/floating-fold.c Makefile
 tests/fuzz-gen.c tests/fuzz.sh
 tests/vir-abstract-return-qualifiers.c tests/vir-qualifiers.sh
 tests/vir-arm64-branch-frame.c Makefile

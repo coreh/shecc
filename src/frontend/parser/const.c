@@ -116,16 +116,18 @@ void emit_global_scalar_assignment(block_t *parent,
                                    var_t *src)
 {
     reject_global_integer_pointer(dest, src);
+    if (is_floating_value(src) || is_floating_value(dest))
+        src = resize_to(parent, &bb, src, dest->type, dest->ptr_level);
     if (is_bool_scalar(dest->type, dest->ptr_level))
         src->init_val = src->init_val != 0;
     add_insn(parent, bb, OP_assign, dest, src, NULL, 0, NULL);
 }
 
-/* Return whether token, an opening parenthesis, begins a cast to an integer
- * type: nothing but integer type specifiers and qualifiers before its closing
- * parenthesis.
+/* Return whether token, an opening parenthesis, begins a cast to an arithmetic
+ * type: nothing but arithmetic type specifiers and qualifiers before its
+ * closing parenthesis.
  */
-static bool global_integer_cast_starts_at(token_t *token, block_t *scope)
+static bool global_arithmetic_cast_starts_at(token_t *token, block_t *scope)
 {
     bool has_type = false;
 
@@ -134,15 +136,15 @@ static bool global_integer_cast_starts_at(token_t *token, block_t *scope)
     for (token = token->next; token && token->kind != T_close_bracket;
          token = token->next) {
         if (token->kind == T_signed || token->kind == T_unsigned ||
-            token->kind == T_long) {
+            token->kind == T_long || token->kind == T_float ||
+            token->kind == T_double) {
             has_type = true;
         } else if (token->kind == T_identifier) {
             type_t *type = find_visible_type(token->literal, scope);
 
             if (!type || type->ptr_level || type->array_size ||
-                type->is_floating || type->func_signature ||
-                type->is_direct_function_type || is_record_type(type) ||
-                type == TY_void)
+                type->func_signature || type->is_direct_function_type ||
+                is_record_type(type) || type == TY_void)
                 return false;
             has_type = true;
         } else if (token->kind != T_const && token->kind != T_volatile) {
@@ -167,7 +169,8 @@ static bool initializer_needs_wide_reader(token_t *token,
     for (; token; token = token->next) {
         if ((token->kind == T_numeric &&
              numeric_literal_needs_global_reader(token->literal)) ||
-            (casts && global_integer_cast_starts_at(token, scope)))
+            token->kind == T_floating ||
+            (casts && global_arithmetic_cast_starts_at(token, scope)))
             return true;
         if (!initializer_scan_continue(token, &depth, false))
             return false;
@@ -225,6 +228,8 @@ static bool wide_global_address_operand(const var_t *value)
 
 static bool wide_global_operand_is_true(const var_t *value)
 {
+    if (value->is_floating_constant)
+        return (floating_constant_bits(value) << 1) != 0;
     return wide_global_address_operand(value) ||
            (value->init_val || value->init_val_hi);
 }
@@ -270,6 +275,19 @@ bool emit_wide_global_word_arithmetic(block_t *parent,
         result->init_val = 0;
         result->init_val_hi = 0;
         result->is_const = true;
+        return true;
+    }
+
+    if ((is_floating_value(left) || (right && is_floating_value(right))) &&
+        op != OP_log_and && op != OP_log_or) {
+        if (right && (wide_global_address_operand(left) ||
+                      wide_global_address_operand(right)))
+            error_at("Global initializer requires a constant value",
+                     cur_token_loc());
+        if (!right || !fold_floating_binary(result, op, left, right))
+            error_at("Operand of floating type requires an integer value",
+                     cur_token_loc());
+        append_constant(parent, bb, result);
         return true;
     }
 
@@ -528,7 +546,7 @@ static var_t *promote_wide_global_operand(block_t *parent,
      * width would suggest.
      */
     if (value->ptr_level || wide_global_address_operand(value) ||
-        value->type->size >= TY_int->size)
+        value->type->is_floating || value->type->size >= TY_int->size)
         return value;
     promoted = require_temp_typed_var(parent, TY_int);
     promoted->init_val = value->init_val;
@@ -565,6 +583,9 @@ static var_t *read_unevaluated_global_value(block_t *parent,
     value->is_const = operand->is_const;
     value->init_val = operand->is_const ? operand->init_val : 0;
     value->init_val_hi = operand->is_const ? operand->init_val_hi : 0;
+
+    /* A value never evaluated still needs its type to stay consistent. */
+    value->is_floating_constant = is_floating_value(value);
     add_insn(parent, bb, OP_load_constant, value, NULL, NULL, 0, NULL);
     return value;
 }
@@ -603,6 +624,12 @@ var_t *read_wide_global_literal_primary(block_t *parent,
         }
         value = promote_wide_global_operand(
             parent, bb, read_wide_global_literal_primary(parent, bb, scope));
+        if (value->is_floating_constant) {
+            result = require_temp_typed_var(parent, value->type);
+            negate_floating_constant(result, value);
+            append_constant(parent, bb, result);
+            return result;
+        }
         zero->var_name = gen_name();
         zero->type = value->type;
         zero->init_val = 0;
@@ -666,7 +693,7 @@ var_t *read_wide_global_literal_primary(block_t *parent,
         add_insn(parent, bb, OP_load_constant, value, NULL, NULL, 0, NULL);
         return value;
     }
-    if (global_integer_cast_starts_at(cur_token->next, scope)) {
+    if (global_arithmetic_cast_starts_at(cur_token->next, scope)) {
         basic_block_t *unevaluated_bb = bb_create(parent);
         token_t *cast_start = cur_token;
         var_t *operand;
@@ -688,6 +715,8 @@ var_t *read_wide_global_literal_primary(block_t *parent,
         lex_expect(T_close_bracket);
 
         operand = read_wide_global_literal_primary(parent, bb, scope);
+        if (is_floating_value(operand) || type->is_floating)
+            return convert_floating(parent, &bb, operand, type);
         hi = (unsigned int) operand->init_val_hi;
         if (!is_pointer_like_value(operand) &&
             operand->type->size <= TY_int->size)
@@ -755,6 +784,10 @@ var_t *read_wide_global_literal_primary(block_t *parent,
         value = opstack_pop();
         value->init_val_hi = wide_global_narrow_high(value->init_val, false);
         return value;
+    }
+    if (lex_peek(T_floating, NULL)) {
+        read_floating_param(parent, bb);
+        return opstack_pop();
     }
     if (!lex_peek(T_numeric, literal))
         error_at("Wide global initializer needs a literal operand",

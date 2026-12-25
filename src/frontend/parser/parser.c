@@ -361,6 +361,15 @@ static var_t *lower_array_element_address(block_t *parent,
 bool read_assignment_expression(block_t *parent, basic_block_t **bb);
 bool is_null_pointer_constant(var_t *value);
 bool is_record_type(const type_t *type);
+bool is_record_object(const var_t *var);
+bool is_pointer_like_value(var_t *var);
+bool is_floating_value(const var_t *var);
+void require_floating_support(void);
+void reject_floating_operand(const var_t *var);
+bool fold_floating_binary(var_t *result,
+                          opcode_t op,
+                          const var_t *left,
+                          const var_t *right);
 void read_control_expression(block_t *parent, basic_block_t **bb);
 basic_block_t *read_full_expression_statement(block_t *parent,
                                               basic_block_t *bb);
@@ -503,6 +512,38 @@ base_type_t accept_record_keyword(void)
     return lex_accept(T_union) ? TYPE_union : TYPE_void;
 }
 
+/* Report a floating type on a target whose backend cannot lower it yet. */
+void require_floating_support(void)
+{
+#if ELF_MACHINE != ELF_MACHINE_RV32
+    error_at("Floating point types are not yet supported", cur_token_loc());
+#endif
+}
+
+/* Whether @type with @ptr_level stars is float, double or long double, rather
+ * than a pointer to one or an array typedef of them.
+ */
+static bool is_floating_scalar(const type_t *type, int ptr_level)
+{
+    return type && type->is_floating && !ptr_level && !type->ptr_level &&
+           !type->array_size;
+}
+
+/* Whether @var is an arithmetic operand of floating type. */
+bool is_floating_value(const var_t *var)
+{
+    return var && is_floating_scalar(var->type, var->ptr_level) &&
+           !var->array_size && !var->has_unsized_array && !var->is_func &&
+           !var->func_signature;
+}
+
+void reject_floating_operand(const var_t *var)
+{
+    if (is_floating_value(var))
+        error_at("Operand of floating type requires an integer value",
+                 cur_token_loc());
+}
+
 bool function_signature_has_floating(const func_t *signature)
 {
     if (!signature)
@@ -519,6 +560,21 @@ bool function_signature_has_floating(const func_t *signature)
     return false;
 }
 
+/* Whether calls of @func pass or return a floating value by its prototype. They
+ * travel in general registers, as in the soft-float ABI, so such a function can
+ * only be one that shecc compiled. A variadic argument travels there in every
+ * RISC-V ABI.
+ */
+bool function_passes_floating(const func_t *func)
+{
+    if (is_floating_value(&func->return_def))
+        return true;
+    for (int i = 0; i < func->num_params; i++)
+        if (is_floating_value(&func->param_defs[i]))
+            return true;
+    return false;
+}
+
 bool global_compound_literal_starts_here(void)
 {
     token_t *next;
@@ -531,7 +587,8 @@ bool global_compound_literal_starts_here(void)
                    next->kind == T_struct || next->kind == T_union ||
                    next->kind == T_enum || next->kind == T_const ||
                    next->kind == T_volatile || next->kind == T_signed ||
-                   next->kind == T_unsigned || next->kind == T_long))
+                   next->kind == T_unsigned || next->kind == T_long ||
+                   next->kind == T_float || next->kind == T_double))
         return false;
 
     /* Only a brace after the type name makes a compound literal; otherwise the
@@ -1876,6 +1933,151 @@ void fold_integer_constant_cast(var_t *result,
                                 unsigned int lo,
                                 unsigned int hi);
 
+/* Whether the arithmetic value of @var is known at compile time. */
+static bool is_arithmetic_constant(const var_t *var)
+{
+    return var->is_floating_constant ||
+           (var->is_const && !var->is_global && !var->ptr_level &&
+            !var->type->ptr_level && !var->array_size && !var->is_func &&
+            !var->type->is_floating && !is_record_type(var->type) &&
+            var->type != TY_void);
+}
+
+/* The double equal to the known arithmetic value of @var. */
+static unsigned long long floating_constant_bits(const var_t *var)
+{
+    unsigned long long bits = (unsigned int) var->init_val;
+
+    if (var->is_floating_constant)
+        return var->type->size <= TY_float->size
+                   ? fp_widen((unsigned int) bits)
+                   : bits | (unsigned long long) (unsigned int) var->init_val_hi
+                                << 32;
+    if (var->type->size > TY_int->size)
+        bits |= (unsigned long long) (unsigned int) var->init_val_hi << 32;
+    else if (!var->type->is_unsigned && var->init_val < 0)
+        bits |= 0xffffffffULL << 32;
+    return fp_from_integer(bits, var->type->is_unsigned);
+}
+
+/* Give @var, which has a floating type, the known value @bits, a double. */
+static void set_floating_constant(var_t *var, unsigned long long bits)
+{
+    if (var->type->size <= TY_float->size)
+        bits = fp_narrow(bits);
+    var->init_val = (int) (unsigned int) bits;
+    var->init_val_hi = (int) (unsigned int) (bits >> 32);
+    var->is_floating_constant = true;
+}
+
+void negate_floating_constant(var_t *result, const var_t *source)
+{
+    set_floating_constant(result,
+                          floating_constant_bits(source) ^ (1ULL << 63));
+}
+
+static void append_constant(block_t *block, basic_block_t *bb, var_t *var)
+{
+    add_insn(block, bb, OP_load_constant, var, NULL, NULL, 0, NULL);
+}
+
+/* Convert the arithmetic value @var to the arithmetic type @type, where at
+ * least one of the two is floating (C99 6.3.1.2, 6.3.1.4 and 6.3.1.5). OP_cast
+ * converts between the types of its operands.
+ */
+var_t *convert_floating(block_t *block,
+                        basic_block_t **bb,
+                        var_t *var,
+                        type_t *type)
+{
+    var_t *rd;
+
+    if (is_pointer_like_value(var) || var->is_func || var->func_signature ||
+        is_record_object(var) || is_record_type(type) || type->ptr_level ||
+        type == TY_void || var->type == TY_void)
+        error_at("Incompatible types in floating point conversion",
+                 cur_token_loc());
+    if (is_floating_value(var) && type->is_floating &&
+        var->type->size == type->size)
+        return var;
+    rd = require_temp_typed_var(block, type);
+    if (is_arithmetic_constant(var)) {
+        unsigned long long bits = floating_constant_bits(var);
+        bool known = true;
+
+        if (type->is_floating)
+            set_floating_constant(rd, bits);
+        else if (type->is_bool)
+            rd->init_val = (bits << 1) != 0;
+        else {
+            known = fp_to_integer(
+                bits, type->is_unsigned && type->size > TY_int->size, &bits);
+            if (known)
+                fold_integer_constant_cast(rd, (unsigned int) bits,
+                                           (unsigned int) (bits >> 32));
+        }
+        if (known) {
+            rd->is_const = !type->is_floating;
+            append_constant(block, *bb, rd);
+            return rd;
+        }
+    }
+    add_insn(block, *bb, OP_cast, rd, var, NULL, type->size, NULL);
+    return rd;
+}
+
+/* Fold @op on two arithmetic constants, at least one of them floating, into
+ * @result, whose type is that of the operation. False leaves it to run time.
+ */
+bool fold_floating_binary(var_t *result,
+                          opcode_t op,
+                          const var_t *left,
+                          const var_t *right)
+{
+    unsigned long long bits;
+
+    if (!is_arithmetic_constant(left) || !is_arithmetic_constant(right) ||
+        !fp_binary(op, floating_constant_bits(left),
+                   floating_constant_bits(right), &bits))
+        return false;
+    if (is_floating_value(result)) {
+        set_floating_constant(result, bits);
+    } else {
+        result->init_val = (int) (unsigned int) bits;
+        result->init_val_hi = 0;
+        result->is_const = true;
+    }
+    return true;
+}
+
+/* A floating literal: double without a suffix, float with f, and long double
+ * with l (C99 6.4.4.2p4).
+ */
+void read_floating_param(block_t *parent, basic_block_t *bb)
+{
+    char literal[MAX_TOKEN_LEN];
+    char suffix;
+    unsigned long long bits;
+    var_t *vd;
+
+    require_floating_support();
+    lex_ident_n(T_floating, literal, MAX_TOKEN_LEN);
+    suffix = literal[strlen(literal) - 1] | 32;
+
+    /* The digits of a hexadecimal significand end at its exponent, so a final
+     * f is always a suffix.
+     */
+    vd = require_temp_typed_var(parent, suffix == 'f'   ? TY_float
+                                        : suffix == 'l' ? TY_long_double
+                                                        : TY_double);
+    bits = fp_from_literal(literal, suffix == 'f');
+    vd->init_val = (int) (unsigned int) bits;
+    vd->init_val_hi = (int) (unsigned int) (bits >> 32);
+    vd->is_floating_constant = true;
+    append_constant(parent, bb, vd);
+    opstack_push(vd);
+}
+
 static void preserve_integer_constant(var_t *result, const var_t *source)
 {
     if (!source->is_const || source->ptr_level || source->type->ptr_level ||
@@ -1992,6 +2194,8 @@ var_t *convert_stored_value(block_t *block,
                             type_t *type,
                             int ptr_level)
 {
+    if (is_floating_value(value) || is_floating_scalar(type, ptr_level))
+        return resize_to(block, bb, value, type, ptr_level);
     if (is_bool_scalar(type, ptr_level))
         return normalize_bool(block, bb, value);
     if (!ptr_level && type && !type->ptr_level && !is_record_type(type) &&
@@ -2015,6 +2219,14 @@ var_t *resize_var(block_t *block, basic_block_t **bb, var_t *from, var_t *to)
 
     if (is_from_ptr && is_to_ptr)
         return from;
+
+    if (is_floating_value(from) ||
+        (!is_to_ptr && is_floating_scalar(to->type, 0))) {
+        if (is_to_ptr)
+            error_at("Incompatible types in floating point conversion",
+                     cur_token_loc());
+        return convert_floating(block, bb, from, to->type);
+    }
 
     if (!is_to_ptr && is_bool_scalar(to->type, 0))
         return normalize_bool(block, bb, from);

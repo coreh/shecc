@@ -96,6 +96,9 @@ void read_func_parameters_with_sret(func_t *func,
                 param = require_temp_ref_var(parent, param->type, 0);
                 add_insn(parent, *bb, OP_address_of, param, copy, NULL, 0,
                          NULL);
+            } else if (is_floating_value(param)) {
+                if (param->type->size == TY_float->size)
+                    param = convert_floating(parent, bb, param, TY_double);
             } else if (!is_pointer_like_value(param) &&
                        param->type->size <= TY_int->size) {
                 /* A long long is not promoted, and promote() warns about a
@@ -114,6 +117,10 @@ void read_func_parameters_with_sret(func_t *func,
                 func->param_defs[param_num].ptr_level)
                 param =
                     resize_var(parent, bb, param, &func->param_defs[param_num]);
+        } else if (is_floating_value(param) &&
+                   param->type->size == TY_float->size) {
+            /* The default promotions also apply without a prototype. */
+            param = convert_floating(parent, bb, param, TY_double);
         }
 
         params[param_num++] = param;
@@ -523,11 +530,15 @@ void read_builtin_va_arg_type(block_t *parent, va_arg_type_t *result)
         }
     }
 
-    /* A floating value would enter the integer-only IR and argument ABI,
-     * whether the type name spells it directly or through a typedef.
+    /* No argument has type float: the default promotions pass a double (C99
+     * 7.15.1.1p2).
      */
-    if (type->is_floating && !result->ptr_level && !type->ptr_level)
-        error_at("Floating point types are not yet supported", cur_token_loc());
+    if (type->is_floating && !result->ptr_level && !type->ptr_level) {
+        require_floating_support();
+        if (type->size == TY_float->size)
+            error_at("va_arg cannot request float, which is passed as double",
+                     cur_token_loc());
+    }
     result->type = type;
 }
 

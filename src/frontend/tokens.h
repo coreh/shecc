@@ -18,7 +18,7 @@ LEX_TOKEN(T_start) /* FIXME: Unused, intended for lexer state machine init */
 LEX_TOKEN(T_translation_unit) /* internal boundary between source input files */
 LEX_TOKEN(T_eof)              /* end-of-file (EOF) */
 LEX_TOKEN(T_numeric)
-LEX_TOKEN(T_floating) /* C99 floating literal; lowering is staged separately */
+LEX_TOKEN(T_floating) /* C99 floating literal, in its original spelling */
 LEX_TOKEN(T_identifier)
 LEX_TOKEN(T_comma)   /* , */
 LEX_TOKEN(T_string)  /* null-terminated string */

@@ -762,7 +762,8 @@ static bool abstract_function_parameter_follows(block_t *scope)
     return first->kind == T_close_bracket || first->kind == T_struct ||
            first->kind == T_union || first->kind == T_enum ||
            first->kind == T_signed || first->kind == T_unsigned ||
-           first->kind == T_long || first->kind == T_const ||
+           first->kind == T_long || first->kind == T_float ||
+           first->kind == T_double || first->kind == T_const ||
            first->kind == T_volatile;
 }
 
@@ -2077,16 +2078,13 @@ void read_full_var_decl(var_t *vd,
 
     read_inner_var_decl(vd, anon, is_param, is_record_member);
 
-    if (!parsing_sizeof_function_signature && vd->func_signature &&
-        function_signature_has_floating(vd->func_signature))
-        error_at("Floating point function types are not yet supported",
-                 cur_token_loc());
-
     /* Typedef aliases preserve floating type identity for composition and
-     * sizeof, but no floating value may enter the integer-only IR/ABI path.
+     * sizeof, but a value needs a target that lowers it.
      */
-    if (vd->type && vd->type->is_floating && !parsing_sizeof_function_signature)
-        error_at("Floating point types are not yet supported", cur_token_loc());
+    if (!parsing_sizeof_function_signature &&
+        ((vd->type && vd->type->is_floating) ||
+         function_signature_has_floating(vd->func_signature)))
+        require_floating_support();
 }
 
 /* starting next_token, need to check the type */
@@ -2176,11 +2174,10 @@ void read_parameter_list_decl(func_t *func, bool anon)
     }
 
     if (floating_type_starts_here() && !parsing_sizeof_function_signature)
-        error_at("Floating point types are not yet supported", cur_token_loc());
+        require_floating_support();
 
     while ((vn == 0 || expect_parameter) &&
-           ((parsing_sizeof_function_signature &&
-             (lex_peek(T_float, NULL) || lex_peek(T_double, NULL))) ||
+           (lex_peek(T_float, NULL) || lex_peek(T_double, NULL) ||
             lex_peek(T_identifier, NULL) || lex_peek(T_const, NULL) ||
             lex_peek(T_volatile, NULL) || lex_peek(T_register, NULL) ||
             lex_peek(T_signed, NULL) || lex_peek(T_unsigned, NULL) ||

@@ -751,7 +751,8 @@ static var_t *read_global_constant_primary(block_t *parent,
          lex_peek(T_plus, NULL) || lex_peek(T_bit_not, NULL) ||
          lex_peek(T_log_not, NULL) || lex_peek(T_open_bracket, NULL) ||
          lex_peek(T_sizeof, NULL) || lex_peek(T_char, NULL) ||
-         lex_peek(T_wchar, NULL) || subscripted_string_literal_starts_here() ||
+         lex_peek(T_wchar, NULL) || lex_peek(T_floating, NULL) ||
+         subscripted_string_literal_starts_here() ||
          (lex_peek(T_identifier, constant_name) &&
           find_scoped_constant(constant_name, scope)))) {
         /* Any integer constant expression, including casts, sizeof and grouped
@@ -1943,6 +1944,8 @@ bool parse_struct_field_values(block_t *parent,
                     var_t *field_val = resize_to(parent, bb, field_val_raw,
                                                  field->type, field->ptr_level);
                     int field_size = size_var(field);
+                    if (is_floating_value(field_val_raw))
+                        field_val_raw = field_val;
                     if (is_bitfield(field) && parent == GLOBAL_BLOCK) {
                         int unit = -1;
                         for (int i = 0; i < units->count; i++)

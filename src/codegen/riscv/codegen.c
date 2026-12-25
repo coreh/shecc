@@ -554,6 +554,119 @@ static int riscv_bitwise_imm_insn(opcode_t op, rv_reg dest, rv_reg src, int imm)
     return 0;
 }
 
+/* The funct7 field of floating operations on floats, and the rounding modes and
+ * comparisons of their rm field.
+ */
+#define RV_FP_ADD 0x00
+#define RV_FP_SUB 0x04
+#define RV_FP_MUL 0x08
+#define RV_FP_DIV 0x0c
+#define RV_FP_RESIZE 0x20
+#define RV_FP_COMPARE 0x50
+#define RV_FP_TO_INT 0x60
+#define RV_FP_FROM_INT 0x68
+#define RV_FP_MOVE_TO_X 0x70
+#define RV_FP_MOVE_FROM_X 0x78
+#define RV_FP_LESS_EQUAL 0
+#define RV_FP_LESS 1
+#define RV_FP_EQUAL 2
+#define RV_FP_TOWARD_ZERO 1
+#define RV_FP_DYNAMIC 7
+
+/* The floating scratch registers. */
+#define RV_FT0 __zero
+#define RV_FT1 __ra
+
+/* Move a value from the register @low, or the pair with @high, to @target.
+ * RV32 has no direct move of a double, which goes through the stack.
+ */
+static void rv_float_enter(rv_reg target,
+                           rv_reg low,
+                           rv_reg high,
+                           bool is_double)
+{
+    if (!is_double) {
+        emit(rv_encode_float(RV_FP_MOVE_FROM_X, 0, false, target, low, __zero));
+        return;
+    }
+    emit(__sw(low, __sp, 0));
+    emit(__sw(high, __sp, 4));
+    emit(__fld(target, __sp, 0));
+}
+
+static void rv_float_leave(rv_reg low, rv_reg high, bool is_double)
+{
+    if (!is_double) {
+        emit(rv_encode_float(RV_FP_MOVE_TO_X, 0, false, low, RV_FT0, __zero));
+        return;
+    }
+    emit(__fsd(RV_FT0, __sp, 0));
+    emit(__lw(low, __sp, 0));
+    emit(__lw(high, __sp, 4));
+}
+
+/* Both operands enter before the result leaves, so a destination may share
+ * registers with either.
+ */
+static void emit_rv_float(vir_mop_t *mop)
+{
+    rv_reg rd = rv_reg_of(mop->dest), rd_hi = rv_reg_of(mop->dest_hi);
+    bool wide_source = mop->src0_hi >= 0, wide_result = mop->dest_hi >= 0;
+    bool from_integer =
+        mop->op == OP_int_to_float || mop->op == OP_uint_to_float;
+    bool is_unsigned =
+        mop->op == OP_uint_to_float || mop->op == OP_float_to_uint;
+    rv_reg selector = is_unsigned ? __ra : __zero;
+    int operation = RV_FP_ADD, mode = RV_FP_DYNAMIC;
+
+    if (wide_source || wide_result)
+        emit(__addi(__sp, __sp, -16));
+    if (!from_integer)
+        rv_float_enter(RV_FT0, rv_reg_of(mop->src0), rv_reg_of(mop->src0_hi),
+                       wide_source);
+    switch (mop->op) {
+    case OP_int_to_float:
+    case OP_uint_to_float:
+        emit(rv_encode_float(RV_FP_FROM_INT, RV_FP_DYNAMIC, wide_result, RV_FT0,
+                             rv_reg_of(mop->src0), selector));
+        break;
+    case OP_float_to_int:
+    case OP_float_to_uint:
+        emit(rv_encode_float(RV_FP_TO_INT, RV_FP_TOWARD_ZERO, wide_source, rd,
+                             RV_FT0, selector));
+        break;
+    case OP_float_widen:
+        emit(rv_encode_float(RV_FP_RESIZE, RV_FP_DYNAMIC, true, RV_FT0, RV_FT0,
+                             __zero));
+        break;
+    case OP_float_narrow:
+        emit(rv_encode_float(RV_FP_RESIZE, RV_FP_DYNAMIC, false, RV_FT0, RV_FT0,
+                             __ra));
+        break;
+    default:
+        rv_float_enter(RV_FT1, rv_reg_of(mop->src1), rv_reg_of(mop->src1_hi),
+                       wide_source);
+        if (mop->op == OP_feq || mop->op == OP_flt || mop->op == OP_fle) {
+            operation = RV_FP_COMPARE;
+            mode = mop->op == OP_feq   ? RV_FP_EQUAL
+                   : mop->op == OP_flt ? RV_FP_LESS
+                                       : RV_FP_LESS_EQUAL;
+        } else if (mop->op != OP_fadd)
+            operation = mop->op == OP_fsub   ? RV_FP_SUB
+                        : mop->op == OP_fmul ? RV_FP_MUL
+                                             : RV_FP_DIV;
+        emit(rv_encode_float(operation, mode, wide_source,
+                             operation == RV_FP_COMPARE ? rd : RV_FT0, RV_FT0,
+                             RV_FT1));
+        break;
+    }
+    if (operation != RV_FP_COMPARE && mop->op != OP_float_to_int &&
+        mop->op != OP_float_to_uint)
+        rv_float_leave(rd, rd_hi, wide_result);
+    if (wide_source || wide_result)
+        emit(__addi(__sp, __sp, 16));
+}
+
 void emit_mop(vir_mop_t *mop)
 {
     int rd = rv_reg_of(mop->dest);
@@ -1191,6 +1304,21 @@ void emit_mop(vir_mop_t *mop)
                      : __slt(rd, rs1, rs2));
         if (mop->op == OP_geq || mop->op == OP_leq)
             emit(__xori(rd, rd, 1));
+        return;
+    case OP_fadd:
+    case OP_fsub:
+    case OP_fmul:
+    case OP_fdiv:
+    case OP_feq:
+    case OP_flt:
+    case OP_fle:
+    case OP_int_to_float:
+    case OP_uint_to_float:
+    case OP_float_to_int:
+    case OP_float_to_uint:
+    case OP_float_widen:
+    case OP_float_narrow:
+        emit_rv_float(mop);
         return;
     case OP_negate:
         emit(__sub(rd, __zero, rs1));

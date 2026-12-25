@@ -5,6 +5,7 @@
 
 extern int unevaluated_expression_depth;
 int alignment_var(var_t *var);
+bool is_floating_value(const var_t *var);
 static int type_bytes(vir_type_t type)
 {
     return type == VIR_TYPE_PTR ? PTR_SIZE : vir_integer_type_width(type) / 8;
@@ -683,6 +684,223 @@ static void native_flush_call(native_function_t *ctx, var_t *result)
     ctx->target = NULL;
     ctx->arg_count = 0;
 }
+/* An i32 or i64 constant given by its bits. */
+static vir_value_t *native_bits(native_function_t *ctx,
+                                vir_block_t *block,
+                                vir_type_t type,
+                                unsigned long long bits)
+{
+    return vir_const_int(&ctx->graph, block, type, bits);
+}
+
+static vir_value_t *native_bits_binary(native_function_t *ctx,
+                                       vir_block_t *block,
+                                       vir_opcode_t opcode,
+                                       vir_value_t *left,
+                                       vir_value_t *right)
+{
+    vir_type_t type =
+        vir_opcode_is_float_compare(opcode) ? VIR_TYPE_I1 : left->type;
+    vir_value_t *value =
+        vir_binary(&ctx->graph, block, opcode, type, left, right);
+
+    native_require(value != NULL, "floating operation");
+    return value;
+}
+
+static vir_value_t *native_float_cast(native_function_t *ctx,
+                                      vir_block_t *block,
+                                      vir_opcode_t opcode,
+                                      vir_type_t type,
+                                      vir_value_t *value)
+{
+    value = vir_float_convert(&ctx->graph, block, opcode, type, value);
+    native_require(value != NULL, "floating conversion");
+    return value;
+}
+
+/* The bits of 2^32 and of 2^-32 as doubles. */
+#define NATIVE_TWO_TO_32 0x41f0000000000000ULL
+#define NATIVE_TWO_TO_MINUS_32 0x3df0000000000000ULL
+
+/* Convert the i64 @value to double, or to float with @type i32.
+ *
+ * The high word scaled by 2^32 and the low word are both exact doubles, so
+ * their sum is the only rounding. A float needs the unrounded sum: recover the
+ * error of the addition, and where there is one, make the double odd on the
+ * side of zero from the exact value. Rounding that to float is then correct.
+ */
+static vir_value_t *native_wide_to_float(native_function_t *ctx,
+                                         vir_block_t *block,
+                                         vir_value_t *value,
+                                         vir_type_t type,
+                                         bool is_unsigned)
+{
+    vir_function_t *graph = &ctx->graph;
+    vir_value_t *word = vir_const_i32(graph, block, 32);
+    vir_value_t *high = vir_trunc(
+        graph, block, vir_lshr(graph, block, value, word), VIR_TYPE_I32);
+    vir_value_t *low = vir_trunc(graph, block, value, VIR_TYPE_I32);
+
+    high =
+        native_float_cast(ctx, block, is_unsigned ? VIR_OP_UITOF : VIR_OP_SITOF,
+                          VIR_TYPE_I64, high);
+    high = native_bits_binary(
+        ctx, block, VIR_OP_FMUL, high,
+        native_bits(ctx, block, VIR_TYPE_I64, NATIVE_TWO_TO_32));
+    low = native_float_cast(ctx, block, VIR_OP_UITOF, VIR_TYPE_I64, low);
+    vir_value_t *sum = native_bits_binary(ctx, block, VIR_OP_FADD, high, low);
+    if (type == VIR_TYPE_I64)
+        return sum;
+
+    vir_value_t *part = native_bits_binary(ctx, block, VIR_OP_FSUB, sum, high);
+    vir_value_t *error = native_bits_binary(ctx, block, VIR_OP_FSUB, low, part);
+    vir_value_t *zero = native_bits(ctx, block, VIR_TYPE_I64, 0);
+    vir_value_t *exact =
+        native_bits_binary(ctx, block, VIR_OP_FEQ, error, zero);
+    vir_value_t *inexact =
+        vir_zext(graph, block, native_not(graph, block, exact), VIR_TYPE_I64);
+    vir_value_t *beyond =
+        vir_lshr(graph, block, vir_bitxor(graph, block, sum, error),
+                 vir_const_i32(graph, block, 63));
+    sum = vir_sub(graph, block, sum, vir_bitand(graph, block, beyond, inexact));
+    sum = vir_bitor(graph, block, sum, inexact);
+    return native_float_cast(ctx, block, VIR_OP_FNARROW, type, sum);
+}
+
+/* Truncate the double @value to an i64: the magnitude word by word, each step
+ * exact, and then its sign. A value out of range is undefined in C.
+ */
+static vir_value_t *native_float_to_wide(native_function_t *ctx,
+                                         vir_block_t *block,
+                                         vir_value_t *value)
+{
+    vir_function_t *graph = &ctx->graph;
+    vir_value_t *sign =
+        vir_ashr(graph, block, value, vir_const_i32(graph, block, 63));
+    vir_value_t *magnitude = vir_bitand(
+        graph, block, value,
+        native_bits(ctx, block, VIR_TYPE_I64, 0x7fffffffffffffffULL));
+    vir_value_t *high = native_bits_binary(
+        ctx, block, VIR_OP_FMUL, magnitude,
+        native_bits(ctx, block, VIR_TYPE_I64, NATIVE_TWO_TO_MINUS_32));
+
+    high = native_float_cast(ctx, block, VIR_OP_FTOUI, VIR_TYPE_I32, high);
+    vir_value_t *covered = native_bits_binary(
+        ctx, block, VIR_OP_FMUL,
+        native_float_cast(ctx, block, VIR_OP_UITOF, VIR_TYPE_I64, high),
+        native_bits(ctx, block, VIR_TYPE_I64, NATIVE_TWO_TO_32));
+    vir_value_t *low =
+        native_bits_binary(ctx, block, VIR_OP_FSUB, magnitude, covered);
+    low = native_float_cast(ctx, block, VIR_OP_FTOUI, VIR_TYPE_I32, low);
+    high = vir_shl(graph, block, vir_zext(graph, block, high, VIR_TYPE_I64),
+                   vir_const_i32(graph, block, 32));
+    value = vir_bitor(graph, block, high,
+                      vir_zext(graph, block, low, VIR_TYPE_I64));
+    return vir_sub(graph, block, vir_bitxor(graph, block, value, sign), sign);
+}
+
+/* Whether the scalar @value of @var is nonzero. Negative zero has a bit set. */
+static vir_value_t *native_truth(native_function_t *ctx,
+                                 vir_block_t *block,
+                                 vir_value_t *value,
+                                 const var_t *var)
+{
+    if (!is_floating_value(var))
+        return native_convert(ctx, block, value, VIR_TYPE_I1, true);
+    vir_value_t *zero = native_bits(ctx, block, value->type, 0);
+    value = native_bits_binary(ctx, block, VIR_OP_FEQ, value, zero);
+    return native_not(&ctx->graph, block, value);
+}
+
+/* Convert @value from the type of @from to that of @to when either is floating,
+ * and otherwise leave it to the integer conversion at its destination.
+ */
+static vir_value_t *native_float_value(native_function_t *ctx,
+                                       vir_block_t *block,
+                                       vir_value_t *value,
+                                       const var_t *from,
+                                       const var_t *to)
+{
+    vir_type_t type;
+
+    if (!is_floating_value(from) && !is_floating_value(to))
+        return value;
+    if (is_floating_value(from) && !is_floating_value(to)) {
+        if (native_type(to) == VIR_TYPE_I1)
+            return native_truth(ctx, block, value, from);
+        if (native_type(to) != VIR_TYPE_I64)
+            return native_float_cast(
+                ctx, block,
+                native_type(to) == VIR_TYPE_I32 && native_unsigned(to)
+                    ? VIR_OP_FTOUI
+                    : VIR_OP_FTOSI,
+                VIR_TYPE_I32, value);
+        if (value->type == VIR_TYPE_I32)
+            value = native_float_cast(ctx, block, VIR_OP_FWIDEN, VIR_TYPE_I64,
+                                      value);
+        return native_float_to_wide(ctx, block, value);
+    }
+    type = native_type(to);
+    if (is_floating_value(from)) {
+        if (value->type == type)
+            return value;
+        return native_float_cast(
+            ctx, block, type == VIR_TYPE_I64 ? VIR_OP_FWIDEN : VIR_OP_FNARROW,
+            type, value);
+    }
+    if (value->type == VIR_TYPE_I64)
+        return native_wide_to_float(ctx, block, value, type,
+                                    native_unsigned(from));
+    value =
+        native_convert(ctx, block, value, VIR_TYPE_I32, native_unsigned(from));
+    return native_float_cast(
+        ctx, block, native_unsigned(from) ? VIR_OP_UITOF : VIR_OP_SITOF, type,
+        value);
+}
+
+static vir_value_t *native_float_binary(native_function_t *ctx,
+                                        vir_block_t *block,
+                                        opcode_t opcode,
+                                        var_t *left_var,
+                                        var_t *right_var,
+                                        vir_value_t *left,
+                                        vir_value_t *right)
+{
+    var_t common = {0};
+
+    common.type = integer_common_type(left_var, right_var);
+    left = native_float_value(ctx, block, left, left_var, &common);
+    right = native_float_value(ctx, block, right, right_var, &common);
+    switch (opcode) {
+    case OP_add:
+        return native_bits_binary(ctx, block, VIR_OP_FADD, left, right);
+    case OP_sub:
+        return native_bits_binary(ctx, block, VIR_OP_FSUB, left, right);
+    case OP_mul:
+        return native_bits_binary(ctx, block, VIR_OP_FMUL, left, right);
+    case OP_div:
+        return native_bits_binary(ctx, block, VIR_OP_FDIV, left, right);
+    case OP_eq:
+        return native_bits_binary(ctx, block, VIR_OP_FEQ, left, right);
+    case OP_neq:
+        left = native_bits_binary(ctx, block, VIR_OP_FEQ, left, right);
+        return native_not(&ctx->graph, block, left);
+
+    /* Swapping the operands keeps every comparison with a NaN false. */
+    case OP_lt:
+        return native_bits_binary(ctx, block, VIR_OP_FLT, left, right);
+    case OP_leq:
+        return native_bits_binary(ctx, block, VIR_OP_FLE, left, right);
+    case OP_gt:
+        return native_bits_binary(ctx, block, VIR_OP_FLT, right, left);
+    case OP_geq:
+        return native_bits_binary(ctx, block, VIR_OP_FLE, right, left);
+    default:
+        return NULL;
+    }
+}
+
 static vir_value_t *native_binary(native_function_t *ctx,
                                   vir_block_t *block,
                                   opcode_t opcode,
@@ -695,6 +913,9 @@ static vir_value_t *native_binary(native_function_t *ctx,
     vir_function_t *graph = &ctx->graph;
     vir_type_t type = native_type(result);
     bool shift = opcode == OP_lshift || opcode == OP_rshift;
+    if (is_floating_value(left_var) || is_floating_value(right_var))
+        return native_float_binary(ctx, block, opcode, left_var, right_var,
+                                   left, right);
     if (result->var_name[0] == '.' && type == VIR_TYPE_I32 &&
         (left->type == VIR_TYPE_I64 || (!shift && right->type == VIR_TYPE_I64)))
         type = VIR_TYPE_I64;
@@ -825,7 +1046,8 @@ void vir_frontend_note_insn(basic_block_t *cursor,
         value = native_address(ctx, block, rs1);
         break;
     case OP_assign:
-        value = native_read(ctx, cursor, rs1);
+        value = native_float_value(ctx, block, native_read(ctx, cursor, rs1),
+                                   rs1, rd);
         break;
     case OP_read: {
         vir_type_t load_type = native_type(rd) == VIR_TYPE_PTR
@@ -880,14 +1102,16 @@ void vir_frontend_note_insn(basic_block_t *cursor,
         native_flush_call(ctx, rd);
         return;
     case OP_branch:
-        node->condition = native_convert(
-            ctx, block, native_read(ctx, cursor, rs1), VIR_TYPE_I1, true);
+        node->condition =
+            native_truth(ctx, block, native_read(ctx, cursor, rs1), rs1);
         native_require(node->condition != NULL, "branch condition");
         return;
     case OP_return:
         value = rs1 ? native_read(ctx, cursor, rs1) : NULL;
         if (value)
-            value = native_convert(ctx, block, value,
+            value = native_convert(ctx, block,
+                                   native_float_value(ctx, block, value, rs1,
+                                                      &ctx->source->return_def),
                                    native_type(&ctx->source->return_def),
                                    native_unsigned(rs1));
         native_require(vir_block_set_return(&ctx->graph, block, value),
@@ -898,16 +1122,26 @@ void vir_frontend_note_insn(basic_block_t *cursor,
     case OP_sign_ext:
         if (native_type(rd) == VIR_TYPE_VOID)
             return;
-        value = native_convert(ctx, block, native_read(ctx, cursor, rs1),
-                               native_type(rd), native_unsigned(rs1));
+        value = native_convert(
+            ctx, block,
+            native_float_value(ctx, block, native_read(ctx, cursor, rs1), rs1,
+                               rd),
+            native_type(rd), native_unsigned(rs1));
         break;
     case OP_negate:
     case OP_bit_not:
     case OP_log_not:
         left = native_read(ctx, cursor, rs1);
         if (opcode == OP_log_not) {
-            left = native_convert(ctx, block, left, VIR_TYPE_I1, true);
+            left = native_truth(ctx, block, left, rs1);
             value = native_not(&ctx->graph, block, left);
+        } else if (is_floating_value(rs1)) {
+            /* Negation only flips the sign bit, of a zero or a NaN too. */
+            value = vir_bitxor(
+                &ctx->graph, block, left,
+                native_bits(
+                    ctx, block, left->type,
+                    left->type == VIR_TYPE_I64 ? 1ULL << 63 : 1ULL << 31));
         } else {
             left = native_convert(ctx, block, left, native_type(rd),
                                   native_unsigned(rs1));

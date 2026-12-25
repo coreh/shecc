@@ -33,6 +33,9 @@
 /* C language pre-processor */
 #include "frontend/preprocessor.c"
 
+/* Floating constants */
+#include "frontend/floating.c"
+
 /* C language syntactic analyzer */
 #include "frontend/parser/parser.c"
 
@@ -226,6 +229,13 @@ static void compile_native_vir(const char *output)
             if (func->is_static || !dynlink) {
                 snprintf(message, MAX_LINE_LEN, "undefined %sfunction '%s'",
                          func->is_static ? "static " : "",
+                         function_source_name(func));
+                error_at(message, NULL);
+            }
+            if (function_passes_floating(func)) {
+                snprintf(message, MAX_LINE_LEN,
+                         "external function '%s' with floating arguments or "
+                         "result is not yet supported",
                          function_source_name(func));
                 error_at(message, NULL);
             }

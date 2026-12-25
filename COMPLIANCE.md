@@ -68,9 +68,9 @@ This document tracks compliance gaps and non-standard behaviors.
 | `long long` | Partial | Eight-byte values work on every target: 32-bit Arm and RISC-V keep them in register pairs and pass them as AAPCS32 and the RV32 calling convention require. Randomized testing still finds wide expressions the x64 and AArch64 backends miscompile. |
 | `unsigned` | Supported | Unsigned char/short/int/long families, arithmetic, conversions, and ABI paths are implemented. |
 | `signed` | Supported | Signed scalar spellings, including signed char, are distinct and parsed. |
-| `float` | Missing | No floating-point support |
-| `double` | Missing | No floating-point support |
-| `long double` | Missing | No floating-point support |
+| `float` | Partial | IEEE 754 single precision on RISC-V, with the F extension; the other targets reject floating values. |
+| `double` | Partial | IEEE 754 double precision on RISC-V, with the D extension. Values travel in general registers, so calls of external functions with floating arguments or results are rejected; variadic arguments follow the RISC-V ABI. There is no `<math.h>` or `strtod`, and casts of floating constants are not integer constant expressions. |
+| `long double` | Partial | The same representation as `double` on RISC-V, where the platform ABI uses a 16-byte format. |
 | Bit-fields | Supported | `_Bool`, `int`, and `unsigned int` fields pack least-significant-bit first in their conventional allocation units; narrow unsigned fields receive C99 integer promotion. |
 
 ### Literals & Constants

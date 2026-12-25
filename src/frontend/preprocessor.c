@@ -135,14 +135,14 @@ bool is_macro_defined(char *name)
 bool is_builtin_system_header(const char *name)
 {
     return !strcmp(name, "assert.h") || !strcmp(name, "ctype.h") ||
-           !strcmp(name, "errno.h") || !strcmp(name, "limits.h") ||
-           !strcmp(name, "stdarg.h") || !strcmp(name, "stdbool.h") ||
-           !strcmp(name, "stddef.h") || !strcmp(name, "stdint.h") ||
-           !strcmp(name, "inttypes.h") || !strcmp(name, "signal.h") ||
-           !strcmp(name, "wchar.h") || !strcmp(name, "stdio.h") ||
-           !strcmp(name, "stdlib.h") || !strcmp(name, "string.h") ||
-           !strcmp(name, "sys/stat.h") || !strcmp(name, "time.h") ||
-           !strcmp(name, "setjmp.h");
+           !strcmp(name, "errno.h") || !strcmp(name, "float.h") ||
+           !strcmp(name, "limits.h") || !strcmp(name, "stdarg.h") ||
+           !strcmp(name, "stdbool.h") || !strcmp(name, "stddef.h") ||
+           !strcmp(name, "stdint.h") || !strcmp(name, "inttypes.h") ||
+           !strcmp(name, "signal.h") || !strcmp(name, "wchar.h") ||
+           !strcmp(name, "stdio.h") || !strcmp(name, "stdlib.h") ||
+           !strcmp(name, "string.h") || !strcmp(name, "sys/stat.h") ||
+           !strcmp(name, "time.h") || !strcmp(name, "setjmp.h");
 }
 
 void define_builtin_object_macro(const char *name,
@@ -419,6 +419,55 @@ void install_limits_header(void)
     LIMIT_MINIMUM("INT_MIN", "2147483647", "1");
     LIMIT_MINIMUM("LONG_MIN", "2147483647L", "1L");
     LIMIT_MINIMUM("LLONG_MIN", "9223372036854775807LL", "1LL");
+}
+
+#define LIMIT_FLOATING(name, value) \
+    define_builtin_object_macro(name, T_floating, value)
+
+/* <float.h> describes the IEEE 754 single and double formats. The macros with
+ * floating values can be used where the target has floating point.
+ */
+void install_float_header(void)
+{
+    LIMIT_OBJECT("FLT_RADIX", "2");
+    LIMIT_OBJECT("FLT_ROUNDS", "1");
+    LIMIT_OBJECT("FLT_EVAL_METHOD", "0");
+
+    LIMIT_OBJECT("FLT_MANT_DIG", "24");
+    LIMIT_OBJECT("FLT_DIG", "6");
+    LIMIT_NEGATIVE("FLT_MIN_EXP", "125");
+    LIMIT_NEGATIVE("FLT_MIN_10_EXP", "37");
+    LIMIT_OBJECT("FLT_MAX_EXP", "128");
+    LIMIT_OBJECT("FLT_MAX_10_EXP", "38");
+    LIMIT_FLOATING("FLT_MAX", "3.40282347e+38F");
+    LIMIT_FLOATING("FLT_MIN", "1.17549435e-38F");
+    LIMIT_FLOATING("FLT_EPSILON", "1.19209290e-07F");
+
+    LIMIT_OBJECT("DBL_MANT_DIG", "53");
+    LIMIT_OBJECT("DBL_DIG", "15");
+    LIMIT_NEGATIVE("DBL_MIN_EXP", "1021");
+    LIMIT_NEGATIVE("DBL_MIN_10_EXP", "307");
+    LIMIT_OBJECT("DBL_MAX_EXP", "1024");
+    LIMIT_OBJECT("DBL_MAX_10_EXP", "308");
+    LIMIT_FLOATING("DBL_MAX", "1.7976931348623157e+308");
+    LIMIT_FLOATING("DBL_MIN", "2.2250738585072014e-308");
+    LIMIT_FLOATING("DBL_EPSILON", "2.2204460492503131e-16");
+
+    /* long double is double on the 32-bit targets. The 16-byte format of the
+     * others is not lowered, so its limits stay undefined there.
+     */
+    if (PTR_SIZE == 4) {
+        LIMIT_OBJECT("DECIMAL_DIG", "17");
+        LIMIT_OBJECT("LDBL_MANT_DIG", "53");
+        LIMIT_OBJECT("LDBL_DIG", "15");
+        LIMIT_NEGATIVE("LDBL_MIN_EXP", "1021");
+        LIMIT_NEGATIVE("LDBL_MIN_10_EXP", "307");
+        LIMIT_OBJECT("LDBL_MAX_EXP", "1024");
+        LIMIT_OBJECT("LDBL_MAX_10_EXP", "308");
+        LIMIT_FLOATING("LDBL_MAX", "1.7976931348623157e+308L");
+        LIMIT_FLOATING("LDBL_MIN", "2.2250738585072014e-308L");
+        LIMIT_FLOATING("LDBL_EPSILON", "2.2204460492503131e-16L");
+    }
 }
 
 /* A C null pointer constant may be the integer constant expression 0. */
@@ -745,6 +794,10 @@ bool resolve_angle_include(token_t *open,
     }
     if (!strcmp(name, "limits.h")) {
         install_limits_header();
+        return false;
+    }
+    if (!strcmp(name, "float.h")) {
+        install_float_header();
         return false;
     }
     if (!strcmp(name, "stddef.h")) {

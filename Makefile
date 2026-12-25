@@ -457,6 +457,12 @@ check-abi-stage0: $(OUT)/$(STAGE0)
 check-abi-stage2: $(OUT)/$(STAGE2)
 	tests/$(ARCH)-abi.sh 2 $(DYNLINK) $(BINDING);
 
+.PHONY: check-floating-fold
+check: check-floating-fold
+check-floating-fold: tests/floating-fold.c src/frontend/floating.c src/defs.h config
+	$(CC) $(CFLAGS) -Isrc tests/floating-fold.c -o $(OUT)/floating-fold
+	$(OUT)/floating-fold
+
 check-vir-core: tests/vir-core.c src/optimizer/ir.c src/optimizer/ir.h
 	$(CC) $(CFLAGS) -Isrc tests/vir-core.c src/optimizer/ir.c -o $(OUT)/vir-core
 	$(OUT)/vir-core

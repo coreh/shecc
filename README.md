@@ -44,7 +44,9 @@ The AArch64 backend follows AAPCS64 and supports static and eager-bound dynamic
 linking, verified with QEMU AArch64 on eMag. Its images separate the load
 segments by 64 KiB so they load under any of the 4 KiB, 16 KiB and 64 KiB
 translation granules AArch64 Linux may be configured with.
-The RISC-V backend targets RV32IM, verified with QEMU.
+The RISC-V backend targets RV32IM, verified with QEMU. It is also the one that
+supports `float` and `double`; a program that uses them needs the F and D
+extensions, and any other keeps to the integer instructions.
 The x86-64 backend follows the System V AMD64 ABI and runs natively on an
 x86-64 GNU/Linux host, so no emulator is involved.
 

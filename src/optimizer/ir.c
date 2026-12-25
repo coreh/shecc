@@ -1977,6 +1977,9 @@ static bool vir_binary_types_valid(const vir_function_t *func,
     if (vir_opcode_is_shift(opcode))
         return vir_type_is_i32_or_i64(left) && right == VIR_TYPE_I32 &&
                result == left;
+    if (vir_opcode_is_float_compare(opcode))
+        return left == right && result == VIR_TYPE_I1 &&
+               vir_type_is_i32_or_i64(left);
     if (vir_opcode_is_compare(opcode))
         return left == right && result == VIR_TYPE_I1 &&
                (opcode == VIR_OP_EQ ? vir_type_width(func, left)
@@ -2032,6 +2035,16 @@ static bool vir_unary_types_valid(const vir_function_t *func,
     if (opcode == VIR_OP_INTTOPTR)
         return result == VIR_TYPE_PTR &&
                vir_integer_type_width(operand) == func->pointer_bits;
+    if (opcode == VIR_OP_FWIDEN)
+        return operand == VIR_TYPE_I32 && result == VIR_TYPE_I64;
+    if (opcode == VIR_OP_FNARROW)
+        return operand == VIR_TYPE_I64 && result == VIR_TYPE_I32;
+
+    /* The integer side of a conversion is one word on every target. */
+    if (opcode == VIR_OP_SITOF || opcode == VIR_OP_UITOF)
+        return operand == VIR_TYPE_I32 && vir_type_is_i32_or_i64(result);
+    if (opcode == VIR_OP_FTOSI || opcode == VIR_OP_FTOUI)
+        return result == VIR_TYPE_I32 && vir_type_is_i32_or_i64(operand);
     return false;
 }
 
@@ -2046,6 +2059,17 @@ static vir_value_t *vir_unary(vir_function_t *func,
         !vir_unary_types_valid(func, opcode, type, operand->type))
         return NULL;
     return vir_user_operation(func, block, opcode, type, operand, NULL);
+}
+
+vir_value_t *vir_float_convert(vir_function_t *func,
+                               vir_block_t *block,
+                               vir_opcode_t opcode,
+                               vir_type_t type,
+                               vir_value_t *operand)
+{
+    return vir_opcode_is_float_unary(opcode)
+               ? vir_unary(func, block, opcode, type, operand)
+               : NULL;
 }
 
 static bool vir_is_constant(const vir_value_t *value)
@@ -4278,7 +4302,8 @@ static bool vir_sccp_fold(const vir_function_t *func,
                           unsigned long long *result)
 {
     if (value->nr_ops == 1) {
-        if (vir_is_pure_unary_opcode(value->opcode))
+        if (vir_is_pure_unary_opcode(value->opcode) &&
+            !vir_opcode_is_float_unary(value->opcode))
             *result = vir_fold_unary(
                 value->opcode, vir_type_width(func, value->op0->type), left);
         else

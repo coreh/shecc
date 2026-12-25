@@ -15,11 +15,15 @@ while read -r -u 3 source; do
         "${runner[@]}" "$task_dir/test"
     done
 done 3< tests/vir-runtime-workloads.txt
-if "${compiler[@]}" -o "$task_dir/test" tests/vir-typedef-direct-float.c > "$task_dir/diagnostic" 2>&1; then
+# RISC-V lowers floating types; every other target names them in its rejection.
+if grep -q '^#define ELF_MACHINE 0xf3' config; then
+    "${compiler[@]}" -o "$task_dir/test" tests/vir-typedef-direct-float.c
+elif "${compiler[@]}" -o "$task_dir/test" tests/vir-typedef-direct-float.c > "$task_dir/diagnostic" 2>&1; then
     echo 'Floating direct-function typedef accepted' >&2
     exit 1
+else
+    grep -q 'Floating point types are not yet supported' "$task_dir/diagnostic"
 fi
-grep -q 'Floating point types are not yet supported' "$task_dir/diagnostic"
 printf 'typedef int (*bad[2]);\nint main(void){return 0;}\n' > "$task_dir/grouped-array.c"
 if "${compiler[@]}" -o "$task_dir/test" "$task_dir/grouped-array.c" > "$task_dir/diagnostic" 2>&1; then
     echo 'Unsupported grouped array typedef accepted' >&2

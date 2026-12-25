@@ -497,6 +497,298 @@ void __format_str(fmtbuf_t *fmtbuf, char *str, int length, int flags, int width)
         __fmtbuf_pad(fmtbuf, ' ', width);
 }
 
+/* Floating conversions, for the target whose compiler has floating types. */
+#if defined(__riscv)
+
+/* The decimal digits of a double, exact, in groups of four: the integer part
+ * takes 309 digits and the fraction 1074. __FP_POINT is the index of the first
+ * digit after the point.
+ */
+#define __FP_GROUPS 350
+#define __FP_POINT 320
+#define __FP_DIGITS 1400
+
+/* The weight of digit @index within its group. */
+int __fp_weight(int index)
+{
+    int weight = 1;
+
+    for (index &= 3; index < 3; index++)
+        weight *= 10;
+    return weight;
+}
+
+int __fp_digit(int *groups, int index)
+{
+    if (index < 0 || index >= __FP_DIGITS)
+        return 0;
+    return groups[index >> 2] / __fp_weight(index) % 10;
+}
+
+/* Expand the 53-bit significand @hi:@lo times 2^@exponent. */
+void __fp_expand(int *groups, unsigned lo, unsigned hi, int exponent)
+{
+    int first = __FP_POINT / 4 - 4, last = __FP_POINT / 4;
+
+    memset(groups, 0, __FP_GROUPS * sizeof(int));
+
+    /* Take in the significand 16 bits at a time, then scale up the same way. */
+    for (int step = 0; step < 4 || exponent > 0; step++) {
+        int shift = 16, carry = 0;
+
+        if (step < 2)
+            carry = (step ? hi : hi >> 16) & 0xffff;
+        else if (step < 4)
+            carry = (step == 3 ? lo : lo >> 16) & 0xffff;
+        else {
+            if (exponent < 16)
+                shift = exponent;
+            exponent -= shift;
+        }
+        for (int i = last - 1; i >= first || carry; i--) {
+            int value = (groups[i] << shift) + carry;
+
+            groups[i] = value % 10000;
+            carry = value / 10000;
+            if (i < first)
+                first = i;
+        }
+    }
+
+    /* Each halving adds at most one digit to the fraction. */
+    while (exponent < 0) {
+        int shift = exponent < -16 ? 16 : -exponent, rest = 0;
+
+        exponent += shift;
+        for (int i = first; i < last || rest; i++) {
+            int value = rest * 10000 + groups[i];
+
+            groups[i] = value >> shift;
+            rest = value & ((1 << shift) - 1);
+            if (i >= last)
+                last = i + 1;
+        }
+    }
+}
+
+/* Drop the digits from index @end on, rounding to nearest, ties to even. */
+void __fp_round(int *groups, int end)
+{
+    int digit, group = end >> 2;
+    bool above = false;
+
+    if (end >= __FP_DIGITS)
+        return;
+    if (end < 0) {
+        memset(groups, 0, __FP_GROUPS * sizeof(int));
+        return;
+    }
+    digit = __fp_digit(groups, end);
+    above = groups[group] % __fp_weight(end) != 0;
+    for (int i = group + 1; i < __FP_GROUPS && !above; i++)
+        above = groups[i] != 0;
+    for (int i = group + 1; i < __FP_GROUPS; i++)
+        groups[i] = 0;
+    groups[group] -= groups[group] % (__fp_weight(end) * 10);
+    if (digit < 5 ||
+        (digit == 5 && !above && !(__fp_digit(groups, end - 1) & 1)))
+        return;
+    end--;
+    group = end >> 2;
+    groups[group] += __fp_weight(end);
+    while (groups[group] >= 10000) {
+        groups[group] -= 10000;
+        groups[--group] += 1;
+    }
+}
+
+/* The index of the first nonzero digit, or of the units digit for zero. */
+int __fp_first(int *groups)
+{
+    int index = 0;
+
+    while (index < __FP_DIGITS && !groups[index >> 2])
+        index += 4;
+    while (index < __FP_DIGITS && !__fp_digit(groups, index))
+        index++;
+    return index < __FP_DIGITS ? index : __FP_POINT - 1;
+}
+
+/* Write @exponent after @letter, with a sign and at least @least digits, to
+ * @text and return the length.
+ */
+int __fp_exponent(char *text, int letter, int exponent, int least)
+{
+    int length = 2, weight = 1000;
+
+    text[0] = letter;
+    text[1] = exponent < 0 ? '-' : '+';
+    if (exponent < 0)
+        exponent = -exponent;
+    for (int place = 4; place; place--) {
+        if (place <= least || exponent >= weight)
+            text[length++] = '0' + exponent / weight % 10;
+        weight /= 10;
+    }
+    return length;
+}
+
+/* Convert the double with the bits @hi:@lo for conversion @conv, one of f, e,
+ * g, a and their capitals. The digits come from exact integer arithmetic on the
+ * bit pattern, so the library needs no floating type of its own.
+ */
+void __format_float(fmtbuf_t *fmtbuf,
+                    unsigned lo,
+                    unsigned hi,
+                    int conv,
+                    int flags,
+                    int width,
+                    int precision)
+{
+    int groups[__FP_GROUPS];
+    char tail[8], prefix[4];
+    char *symbols = "0123456789abcdef";
+    int prefix_len = 0, tail_len = 0, letter = conv | 32;
+    int exponent = (hi >> 20) & 2047, start, end, zeros = 0;
+    int capital = conv & 32 ? 0 : 32;
+    bool negative = (hi >> 31) != 0, point;
+
+    if (negative)
+        prefix[prefix_len++] = '-';
+    else if (flags & __FMT_PLUS)
+        prefix[prefix_len++] = '+';
+    else if (flags & __FMT_SPACE)
+        prefix[prefix_len++] = ' ';
+    hi &= 0xfffff;
+
+    if (exponent == 2047) {
+        char *name = hi || lo ? "nan" : "inf";
+
+        for (int i = 0; i < 3; i++)
+            tail[i] = name[i] - capital;
+        width -= prefix_len + 3;
+        if (!(flags & __FMT_LEFT))
+            __fmtbuf_pad(fmtbuf, ' ', width);
+        __fmtbuf_write_str(fmtbuf, prefix, prefix_len);
+        __fmtbuf_write_str(fmtbuf, tail, 3);
+        if (flags & __FMT_LEFT)
+            __fmtbuf_pad(fmtbuf, ' ', width);
+        return;
+    }
+    if (exponent)
+        hi |= 0x100000;
+    else
+        exponent = 1;
+
+    if (letter == 'a') {
+        /* One hexadecimal digit before the point and thirteen after it. */
+        int kept = precision < 0 || precision > 13 ? 13 : precision;
+
+        if (kept < 13) {
+            /* Round on the bits below the last digit kept. */
+            int drop = (13 - kept) * 4;
+            unsigned below, half;
+
+            if (drop < 32) {
+                half = 1U << (drop - 1);
+                below = lo & ((half << 1) - 1);
+                lo -= below;
+                if (below > half || (below == half && ((lo >> drop) & 1))) {
+                    lo += half << 1;
+                    hi += !lo;
+                }
+            } else if (drop == 32) {
+                if (lo > 0x80000000 || (lo == 0x80000000 && (hi & 1)))
+                    hi++;
+                lo = 0;
+            } else {
+                half = 1U << (drop - 33);
+                below = hi & ((half << 1) - 1);
+                hi -= below;
+                if (below > half ||
+                    (below == half && (lo || ((hi >> (drop - 32)) & 1))))
+                    hi += half << 1;
+                lo = 0;
+            }
+        }
+        for (int i = 0; i < 14; i++)
+            groups[i] =
+                i < 6 ? (hi >> (20 - i * 4)) & 15 : (lo >> (52 - i * 4)) & 15;
+        start = 0;
+        end = kept + 1;
+        if (precision < 0)
+            while (end > 1 && !groups[end - 1])
+                end--;
+        else
+            zeros = precision - kept;
+        prefix[prefix_len++] = '0';
+        prefix[prefix_len++] = 'x' - capital;
+        tail_len = __fp_exponent(tail, 'p' - capital,
+                                 hi || lo ? exponent - 1023 : 0, 1);
+        point = end > 1 || zeros || (flags & __FMT_ALT);
+        width -= prefix_len + end + point + zeros + tail_len;
+    } else {
+        __fp_expand(groups, lo, hi, exponent - 1075);
+        if (precision < 0)
+            precision = 6;
+        if (letter == 'g' && !precision)
+            precision = 1;
+        start = __fp_first(groups);
+        if (letter == 'f')
+            __fp_round(groups, __FP_POINT + precision);
+        else
+            __fp_round(groups, start + precision + (letter == 'e'));
+
+        /* Rounding up can bring in one more digit in front. */
+        start = __fp_first(groups);
+        exponent = __FP_POINT - 1 - start;
+        if (letter == 'g') {
+            bool scientific = exponent < -4 || exponent >= precision;
+
+            /* From here the precision counts the digits after the point. */
+            precision -= scientific ? 1 : exponent + 1;
+            if (!(flags & __FMT_ALT)) {
+                end = (scientific ? start + 1 : __FP_POINT) + precision;
+                while (precision > 0 && !__fp_digit(groups, end - 1)) {
+                    end--;
+                    precision--;
+                }
+            }
+            letter = scientific ? 'e' : 'f';
+        }
+        if (letter == 'e') {
+            tail_len = __fp_exponent(tail, 'e' - capital, exponent, 2);
+            end = start + 1 + precision;
+        } else {
+            if (start >= __FP_POINT)
+                start = __FP_POINT - 1;
+            end = __FP_POINT + precision;
+        }
+        point = precision || (flags & __FMT_ALT);
+        width -= prefix_len + end - start + point + tail_len;
+    }
+
+    if (!(flags & __FMT_LEFT) && !(flags & __FMT_ZERO))
+        __fmtbuf_pad(fmtbuf, ' ', width);
+    __fmtbuf_write_str(fmtbuf, prefix, prefix_len);
+    if (!(flags & __FMT_LEFT) && (flags & __FMT_ZERO))
+        __fmtbuf_pad(fmtbuf, '0', width);
+    for (int i = start; i < end; i++) {
+        int digit = letter == 'a' ? groups[i] : __fp_digit(groups, i);
+
+        if (point && i == (letter == 'f' ? __FP_POINT : start + 1))
+            __fmtbuf_write_char(fmtbuf, '.');
+        __fmtbuf_write_char(fmtbuf, symbols[digit] - (digit > 9 ? capital : 0));
+    }
+    if (point && end == (letter == 'f' ? __FP_POINT : start + 1))
+        __fmtbuf_write_char(fmtbuf, '.');
+    __fmtbuf_pad(fmtbuf, '0', zeros);
+    __fmtbuf_write_str(fmtbuf, tail, tail_len);
+    if (flags & __FMT_LEFT)
+        __fmtbuf_pad(fmtbuf, ' ', width);
+}
+#endif
+
 /* @var_args follows @named named arguments. Each variadic argument takes
  * VA_INT_STEP int-sized slots, and a 64-bit one takes two. On a 32-bit target
  * the pair starts at an even slot counted from the first named argument, so one
@@ -588,6 +880,11 @@ void __format_to_buf(fmtbuf_t *fmtbuf,
         } else if (format[si] == 'j') {
             size = 8;
             si++;
+        } else if (format[si] == 'L') {
+            /* long double has the representation of double on the targets with
+             * floating point.
+             */
+            si++;
         } else if (format[si] == 'z' || format[si] == 't') {
             if (__ptr_width == 8)
                 size = 8;
@@ -625,6 +922,23 @@ void __format_to_buf(fmtbuf_t *fmtbuf,
             }
             __format_int(fmtbuf, lo, hi, conv, flags, width, precision);
             break;
+#if defined(__riscv)
+        case 'f':
+        case 'F':
+        case 'e':
+        case 'E':
+        case 'g':
+        case 'G':
+        case 'a':
+        case 'A':
+            if (__ptr_width == 4 && ((named + slot) & 1))
+                slot++;
+            lo = var_args[slot];
+            hi = var_args[slot + 1];
+            slot += 2;
+            __format_float(fmtbuf, lo, hi, conv, flags, width, precision);
+            break;
+#endif
         case 'p':
             /* A pointer occupies VA_INT_STEP int-sized slots, so on an LP64
              * target the second one carries the high word. A null pointer is

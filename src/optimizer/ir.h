@@ -13,8 +13,10 @@
 /* clang-format off */
 /* Stage0 does not support multi-line macro continuations. */
 #define VIR_TYPE_LIST VIR_TYPE_ITEM(VOID, "void", 0) VIR_TYPE_ITEM(I1, "i1", 1) VIR_TYPE_ITEM(I8, "i8", 8) VIR_TYPE_ITEM(I16, "i16", 16) VIR_TYPE_ITEM(I32, "i32", 32) VIR_TYPE_ITEM(I64, "i64", 64) VIR_TYPE_ITEM(PTR, "ptr", 0)
-#define VIR_PURE_UNARY_OPCODE_LIST VIR_OPCODE_ITEM(NEG, "neg") VIR_OPCODE_ITEM(BITNOT, "bitnot.i32") VIR_OPCODE_ITEM(ZEXT, "zext") VIR_OPCODE_ITEM(SEXT, "sext") VIR_OPCODE_ITEM(TRUNC, "trunc") VIR_OPCODE_ITEM(PTRTOINT, "ptrtoint") VIR_OPCODE_ITEM(INTTOPTR, "inttoptr")
-#define VIR_PURE_BINARY_OPCODE_LIST VIR_OPCODE_ITEM(ADD, "add.i32") VIR_OPCODE_ITEM(SUB, "sub.i32") VIR_OPCODE_ITEM(MUL, "mul.i32") VIR_OPCODE_ITEM(SDIV, "sdiv.i32") VIR_OPCODE_ITEM(UDIV, "udiv.i32") VIR_OPCODE_ITEM(SREM, "srem.i32") VIR_OPCODE_ITEM(UREM, "urem.i32") VIR_OPCODE_ITEM(SHL, "shl.i32") VIR_OPCODE_ITEM(ASHR, "ashr.i32") VIR_OPCODE_ITEM(LSHR, "lshr.i32") VIR_OPCODE_ITEM(BITAND, "bitand.i32") VIR_OPCODE_ITEM(BITOR, "bitor.i32") VIR_OPCODE_ITEM(BITXOR, "bitxor.i32") VIR_OPCODE_ITEM(EQ, "eq.i32") VIR_OPCODE_ITEM(SLT, "slt.i32") VIR_OPCODE_ITEM(ULT, "ult.i32") VIR_OPCODE_ITEM(PTRADD, "ptradd")
+#define VIR_FLOAT_UNARY_OPCODE_LIST VIR_OPCODE_ITEM(SITOF, "sitof") VIR_OPCODE_ITEM(UITOF, "uitof") VIR_OPCODE_ITEM(FTOSI, "ftosi") VIR_OPCODE_ITEM(FTOUI, "ftoui") VIR_OPCODE_ITEM(FWIDEN, "fwiden") VIR_OPCODE_ITEM(FNARROW, "fnarrow")
+#define VIR_FLOAT_BINARY_OPCODE_LIST VIR_OPCODE_ITEM(FADD, "fadd") VIR_OPCODE_ITEM(FSUB, "fsub") VIR_OPCODE_ITEM(FMUL, "fmul") VIR_OPCODE_ITEM(FDIV, "fdiv") VIR_OPCODE_ITEM(FEQ, "feq") VIR_OPCODE_ITEM(FLT, "flt") VIR_OPCODE_ITEM(FLE, "fle")
+#define VIR_PURE_UNARY_OPCODE_LIST VIR_OPCODE_ITEM(NEG, "neg") VIR_OPCODE_ITEM(BITNOT, "bitnot.i32") VIR_OPCODE_ITEM(ZEXT, "zext") VIR_OPCODE_ITEM(SEXT, "sext") VIR_OPCODE_ITEM(TRUNC, "trunc") VIR_OPCODE_ITEM(PTRTOINT, "ptrtoint") VIR_OPCODE_ITEM(INTTOPTR, "inttoptr") VIR_FLOAT_UNARY_OPCODE_LIST
+#define VIR_PURE_BINARY_OPCODE_LIST VIR_OPCODE_ITEM(ADD, "add.i32") VIR_OPCODE_ITEM(SUB, "sub.i32") VIR_OPCODE_ITEM(MUL, "mul.i32") VIR_OPCODE_ITEM(SDIV, "sdiv.i32") VIR_OPCODE_ITEM(UDIV, "udiv.i32") VIR_OPCODE_ITEM(SREM, "srem.i32") VIR_OPCODE_ITEM(UREM, "urem.i32") VIR_OPCODE_ITEM(SHL, "shl.i32") VIR_OPCODE_ITEM(ASHR, "ashr.i32") VIR_OPCODE_ITEM(LSHR, "lshr.i32") VIR_OPCODE_ITEM(BITAND, "bitand.i32") VIR_OPCODE_ITEM(BITOR, "bitor.i32") VIR_OPCODE_ITEM(BITXOR, "bitxor.i32") VIR_OPCODE_ITEM(EQ, "eq.i32") VIR_OPCODE_ITEM(SLT, "slt.i32") VIR_OPCODE_ITEM(ULT, "ult.i32") VIR_OPCODE_ITEM(PTRADD, "ptradd") VIR_FLOAT_BINARY_OPCODE_LIST
 #define VIR_OPCODE_LIST VIR_OPCODE_ITEM(CONST, "const") VIR_PURE_BINARY_OPCODE_LIST VIR_PURE_UNARY_OPCODE_LIST VIR_OPCODE_ITEM(STACK_ADDR, "stackaddr") VIR_OPCODE_ITEM(GLOBAL_ADDR, "globaladdr") VIR_OPCODE_ITEM(LOAD, "load") VIR_OPCODE_ITEM(CALL, "call") VIR_OPCODE_ITEM(PARAM, "param") VIR_OPCODE_ITEM(RODATA_ADDR, "rodataaddr") VIR_OPCODE_ITEM(FUNC_ADDR, "funcaddr")
 /* clang-format on */
 
@@ -354,6 +356,23 @@ static inline bool vir_opcode_is_compare(vir_opcode_t opcode)
 {
     return opcode == VIR_OP_EQ || opcode == VIR_OP_SLT || opcode == VIR_OP_ULT;
 }
+/* The floating operations take and give IEEE 754 bit patterns: an i32 holds a
+ * float and an i64 a double. Only the opcode says that a value is one, so
+ * loads, copies, arguments and block parameters need no floating form, and no
+ * integer rule applies to the operations themselves. They cannot trap.
+ */
+static inline bool vir_opcode_is_float_binary(vir_opcode_t opcode)
+{
+    return opcode >= VIR_OP_FADD && opcode <= VIR_OP_FLE;
+}
+static inline bool vir_opcode_is_float_unary(vir_opcode_t opcode)
+{
+    return opcode >= VIR_OP_SITOF && opcode <= VIR_OP_FNARROW;
+}
+static inline bool vir_opcode_is_float_compare(vir_opcode_t opcode)
+{
+    return opcode == VIR_OP_FEQ || opcode == VIR_OP_FLT || opcode == VIR_OP_FLE;
+}
 static inline bool vir_opcode_is_shift(vir_opcode_t opcode)
 {
     return opcode == VIR_OP_SHL || opcode == VIR_OP_ASHR ||
@@ -537,6 +556,15 @@ vir_value_t *vir_binary(vir_function_t *func,
                         vir_type_t type,
                         vir_value_t *op0,
                         vir_value_t *op1);
+
+/* Build one of the VIR_FLOAT_UNARY_OPCODE_LIST conversions, or return NULL when
+ * the types do not suit it.
+ */
+vir_value_t *vir_float_convert(vir_function_t *func,
+                               vir_block_t *block,
+                               vir_opcode_t opcode,
+                               vir_type_t type,
+                               vir_value_t *operand);
 #define VIR_DECLARE(name, ...) \
     vir_value_t *name(vir_function_t *func, vir_block_t *block, __VA_ARGS__)
 VIR_DECLARE(vir_add, vir_value_t *op0, vir_value_t *op1);

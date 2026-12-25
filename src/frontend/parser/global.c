@@ -51,6 +51,7 @@ static void read_identifier_list_declarations(func_t *func)
         !lex_peek(T_register, NULL) && !lex_peek(T_const, NULL) &&
         !lex_peek(T_volatile, NULL) && !lex_peek(T_signed, NULL) &&
         !lex_peek(T_unsigned, NULL) && !lex_peek(T_long, NULL) &&
+        !lex_peek(T_float, NULL) && !lex_peek(T_double, NULL) &&
         !lex_peek(T_struct, NULL) && !lex_peek(T_union, NULL) &&
         !lex_peek(T_enum, NULL))
         error_at("identifier list requires a function definition",
@@ -829,7 +830,7 @@ static void read_global_typedef_declarator(block_t *block,
     if (decl.is_direct_function_declarator &&
         !decl.parenthesized_function_pointer_level &&
         function_signature_has_floating(decl.func_signature))
-        error_at("Floating point types are not yet supported", cur_token_loc());
+        require_floating_support();
     if (decl.is_direct_function_declarator && base->array_size)
         error_at("Unexpected token", cur_token_loc());
     if (decl.has_direct_pointee_array_declarator && decl.type->func_signature &&
@@ -1089,7 +1090,7 @@ void read_global_statement(void)
                  next_token_loc());
 
     if (floating_type_starts_here())
-        error_at("Floating point types are not yet supported", cur_token_loc());
+        require_floating_support();
 
     /* `inline` is a function specifier, not a general declaration qualifier.
      * Scalar declarators are checked by read_global_decl(), but record, enum,
@@ -1155,7 +1156,8 @@ void read_global_statement(void)
     } else if (lex_accept(T_typedef)) {
         read_global_typedef(block);
     } else if (lex_peek(T_identifier, NULL) || lex_peek(T_signed, NULL) ||
-               lex_peek(T_unsigned, NULL) || lex_peek(T_long, NULL)) {
+               lex_peek(T_unsigned, NULL) || lex_peek(T_long, NULL) ||
+               lex_peek(T_float, NULL) || lex_peek(T_double, NULL)) {
         read_global_decl(block, is_const, is_static, is_extern, is_inline,
                          is_volatile);
     } else
@@ -1218,11 +1220,10 @@ void parse_internal(void)
     TY_uint->size = 4;
     TY_uint->is_unsigned = true;
 
-    /* Keep C99 floating scalar identities in the type table before their IR and
-     * ABI lowering are admitted. The LP64 targets use their ABI's 16-byte
-     * long-double object slot; the current 32-bit soft-float targets use an
-     * 8-byte long double until their target-specific representation is
-     * implemented.
+    /* Every target has the C99 floating scalar identities, for sizeof and type
+     * composition; require_floating_support() admits values. The LP64 targets
+     * use their ABI's 16-byte long double object slot, and the 32-bit ones an
+     * 8-byte long double, which has the representation of double.
      */
     TY_float = add_named_type("float");
     TY_float->base_type = TYPE_float;
