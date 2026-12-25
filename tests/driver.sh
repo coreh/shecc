@@ -31166,6 +31166,33 @@ EOF
 
 begin_category "Embedded library" "only what a program uses comes along"
 
+# Any expression may be a subscript.
+try_ 46 << EOF
+int main(void)
+{
+    int a[2][3] = {{1, 2, 3}, {4, 5, 6}}, *p = a[1], n = 2, i;
+    a[n ? 1 : 0][n > 1 ? n : 1] = 20;
+    p[i = 1] = 7;
+    return a[1][n ? n : 1] + p[i] + p[n, 0] + a[0][n ? n : 2] * n + a[i ? 0 : 1][2] * 3;
+}
+EOF
+
+# The elements of an array compound literal may be pointers.
+try_ 42 << EOF
+char *names[] = {"a", "bc"};
+int length(char **list) { int n = 0; while (list[n]) n++; return n; }
+int main(void)
+{
+    int x = 5, y = 6;
+    char **p = (char *[]){names[0], "xyz", names[1], 0};
+    int **q = (int *[2]){&x, &y};
+    int ***r = (int **[]){q, q + 1};
+    if (p[1][2] != 'z' || p[2][1] != 'c' || *q[1] != 6 || **r[1] != 6)
+        return 1;
+    return length((char *[]){"b", p[2], "d", 0}) * 10 + length(p) * 4 - sizeof((char *[]){0, 0}) + 8;
+}
+EOF
+
 # A variable length array needs functions that the program does not name.
 try_ 42 << EOF
 typedef int number;
@@ -31173,7 +31200,7 @@ int plain(int n) { int a[n]; a[n - 1] = 3; return a[n - 1]; }
 int second(int n) { int x = 1, *p = &x, a[n]; a[n - 1] = 4; return a[n - 1] + *p; }
 int named(int n) { number (a)[n]; a[0] = 5; return a[0]; }
 int typed(int n) { static int b[4]; char a[n]; a[0] = b[0]; return sizeof a; }
-int inner(int n) { for (int i = 0; i < 1; i++) { if (n) { const number *a[n]; a[0] = 0; return a[0] ? 0 : 6; } } return 0; }
+int inner(int n) { for (int i = 0; i < 1; i++) { if (n) { number *a[n]; a[0] = 0; return a[0] ? 0 : 6; } } return 0; }
 int bound(int n) { char a[sizeof(int) * n + 3]; return sizeof a; }
 int main(void)
 {

@@ -1271,7 +1271,11 @@ static void read_parenthesized_operand(block_t *parent, basic_block_t **bb)
 
                 /* Store is_array flag in tn.ptr_level if it's an array */
                 if (is_array) {
-                    /* Special marker for array compound literal */
+                    /* Special marker for array compound literal. In
+                     * `(char *[]){...}` the elements are the pointers.
+                     */
+                    if (ptr_level)
+                        tn.array_element_ptr_level = ptr_level;
                     tn.ptr_level = -1;
                 }
             } else {
@@ -3426,7 +3430,7 @@ void read_lvalue(lvalue_t *lvalue,
                     lvalue->size = PTR_SIZE;
             }
 
-            read_expr(parent, bb);
+            read_comma_expression(parent, bb, false);
 
             /* Multiply by the remaining element extent. */
             int multiplier = lvalue->size;
