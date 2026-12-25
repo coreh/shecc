@@ -1220,6 +1220,19 @@ static void vir_machine_sort_by_score(int *ids,
     }
 }
 
+/* Whether the instruction defining @result reads @operand. */
+static bool vir_machine_reads(const vir_value_t *result,
+                              const vir_value_t *operand)
+{
+    if (result->is_block_param)
+        return false;
+    for (vir_use_t *use = operand->uses; use; use = use->next)
+        if (vir_use_block(use) == result->block &&
+            vir_use_order(use) == result->order)
+            return true;
+    return false;
+}
+
 /* Every value sharing physical lanes must survive either definition safely.
  * @pinned lists the IDs of the @count values given a fixed register.
  */
@@ -1237,6 +1250,14 @@ static bool vir_machine_pin_safe(vir_lower_t *lower,
         int reg = lower->locations[pinned[i]].fixed;
         if (!(lanes & ((vir_machine_pair(lower, other) ? 3u : 1u) << reg)))
             continue;
+
+        /* A result may take over the lanes of an operand that ends there, but
+         * not those of a pair by half: the word written first would destroy
+         * the one still to be read.
+         */
+        if (reg != fixed && (vir_machine_reads(value, other) ||
+                             vir_machine_reads(other, value)))
+            return false;
         if (vir_machine_interferes(lower, value, other, seen, work) ||
             vir_machine_interferes(lower, other, value, seen, work))
             return false;
