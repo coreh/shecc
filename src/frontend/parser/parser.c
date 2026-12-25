@@ -1813,6 +1813,8 @@ int write_symbol(const char *data)
 
 int write_wide_symbol(const int *data, int length)
 {
+    /* Narrow strings before it can leave the section at any offset. */
+    elf_align_to(elf_rodata, 4);
     int start_len = elf_rodata->size;
 
     for (int i = 0; i < length; i++)
