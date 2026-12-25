@@ -3400,15 +3400,61 @@ static token_t *pp_lex_text(char *text)
     return head.next;
 }
 
-token_t *preprocess(token_t *tk)
+static void init_preprocess_ctx(preprocess_ctx_t *ctx)
+{
+    ctx->hide_set = NULL;
+    ctx->arg_hide_set = NULL;
+    ctx->expanded_from = NULL;
+    ctx->macro_args = NULL;
+    ctx->expanded_args = NULL;
+    ctx->trim_eof = false;
+}
+
+/* A copy of the macros in effect. The program may undefine one later, which
+ * marks the original.
+ */
+static hashmap_t *copy_macros(void)
+{
+    hashmap_t *copy = hashmap_create(MACROS->cap);
+
+    for (int i = 0; i < MACROS->cap; i++) {
+        if (!MACROS->table[i].occupied)
+            continue;
+        macro_t *macro = arena_calloc(TOKEN_ARENA, 1, sizeof(*macro));
+
+        memcpy(macro, MACROS->table[i].val, sizeof(*macro));
+        hashmap_put_borrowed(copy, MACROS->table[i].key, macro);
+    }
+    return copy;
+}
+
+/* Preprocess the functions of the embedded library with the macros its
+ * declarations left, which the program cannot have changed. Those that deal
+ * with floating values may do less if the program has none.
+ */
+token_t *preprocess_library(token_t *tk, bool has_floating)
 {
     preprocess_ctx_t ctx;
-    ctx.hide_set = NULL;
-    ctx.arg_hide_set = NULL;
-    ctx.expanded_from = NULL;
-    ctx.macro_args = NULL;
-    ctx.expanded_args = NULL;
-    ctx.trim_eof = false;
+
+    init_preprocess_ctx(&ctx);
+    MACROS = LIBC_MACROS;
+    if (has_floating)
+        define_builtin_object_macro("__SHECC_FLOATING__", T_numeric, "1");
+    PRAGMA_ONCE = hashmap_create(16);
+    tk = pp_preprocess_internal(tk, &ctx);
+    hashmap_free(MACROS);
+    hashmap_free(PRAGMA_ONCE);
+    return tk;
+}
+
+/* Preprocess one input. The tokens at @library, if any, are the declarations of
+ * the embedded library: they come first, and are replaced by the result.
+ */
+token_t *preprocess(token_t **library, token_t *tk)
+{
+    preprocess_ctx_t ctx;
+
+    init_preprocess_ctx(&ctx);
 
     /* Initialize built-in macros */
     PRAGMA_ONCE = hashmap_create(16);
@@ -3505,6 +3551,11 @@ token_t *preprocess(token_t *tk)
         }
     }
 
+    if (library) {
+        *library = pp_preprocess_internal(*library, &ctx);
+        LIBC_MACROS = copy_macros();
+        init_preprocess_ctx(&ctx);
+    }
     tk = pp_preprocess_internal(tk, &ctx);
 
     hashmap_free(MACROS);

@@ -32,6 +32,7 @@ token_t *cur_token;
 /* TOKEN_CACHE maps filename to the corresponding computed token stream */
 hashmap_t *TOKEN_CACHE;
 strbuf_t *LIBC_SRC;
+hashmap_t *LIBC_MACROS; /* those that lib/c.h defines */
 
 /* Global objects */
 

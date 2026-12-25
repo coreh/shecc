@@ -1421,19 +1421,16 @@ token_stream_t *gen_file_token_stream(char *filename)
     return cache_token_stream(filename, head.next, cur);
 }
 
-token_stream_t *gen_libc_token_stream(void)
+/* The tokens of the part of the embedded library that LIBC_SRC holds: its
+ * declarations, or the functions of lib/c.c that the program uses.
+ */
+token_t *gen_libc_tokens(char *filename)
 {
     token_t head;
     token_t *cur = &head, *tk = NULL;
-    token_stream_t *tks;
-    char *filename = dynlink ? "lib/c.h" : "lib/c.c";
     strbuf_t *buf = LIBC_SRC;
     source_location_t loc = {0, 1, 1, 1, NULL};
 
-    tks = hashmap_get(TOKEN_CACHE, filename);
-
-    if (tks)
-        return tks;
     loc.file = new_source_file(filename, filename);
 
     if (!hashmap_contains(SRC_FILE_MAP, filename))
@@ -1460,9 +1457,7 @@ token_stream_t *gen_libc_token_stream(void)
     while (buf->size < buf->capacity) {
         tk = lex_token(buf, &loc);
 
-        /* Early break to discard eof token, so later we can concat libc token
-         * stream with actual input file's token stream.
-         */
+        /* Discard the eof token: other tokens follow in the parser's stream. */
         if (tk->kind == T_eof)
             break;
 
@@ -1476,8 +1471,8 @@ token_stream_t *gen_libc_token_stream(void)
     if (tk->kind != T_eof)
         error_at("Internal error, expected eof at the end of file",
                  &cur->location);
-
-    return cache_token_stream(filename, head.next, cur);
+    cur->next = NULL;
+    return head.next;
 }
 
 /* Fetches current token's location. */

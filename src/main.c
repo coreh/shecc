@@ -53,7 +53,7 @@
 #include "codegen/codegen.c"
 
 /* inlined libc */
-#include "../out/libc.inc"
+#include "frontend/library.c"
 
 char *last_char(char *text, char needle)
 {
@@ -326,7 +326,7 @@ int main(int argc, char *argv[])
     char *out = NULL;
     char **inputs;
     int input_count = 0;
-    token_stream_t *libc_token_stream = NULL, *token_stream;
+    token_stream_t *token_stream;
     token_t *input_tokens = NULL, *input_tail = NULL;
     bool has_binding_option = false;
 
@@ -452,26 +452,23 @@ int main(int argc, char *argv[])
     dump_stats_layout();
 
     /* include libc */
+    token_t *library = NULL;
+
     if (libc) {
         libc_decl();
-        if (!dynlink)
-            libc_impl();
-        libc_token_stream = gen_libc_token_stream();
+        library = gen_libc_tokens("lib/c.h");
     }
 
     /* Preprocess each input independently so macro definitions and #pragma once
-     * state do not leak between translation units. The existing implicit libc
-     * prelude remains attached to the first input only.
+     * state do not leak between translation units. The declarations of the
+     * embedded library belong to the first input only.
      */
     for (int i = 0; i < input_count; i++) {
         token_t *unit_tokens;
 
         token_stream = gen_file_token_stream(inputs[i]);
-        if (i == 0 && libc_token_stream) {
-            libc_token_stream->tail->next = token_stream->head;
-            token_stream = libc_token_stream;
-        }
-        unit_tokens = preprocess(token_stream->head);
+        unit_tokens =
+            preprocess(i == 0 && library ? &library : NULL, token_stream->head);
         if (!unit_tokens)
             fatal("Preprocessor produced no input tokens");
         if (input_tail) {
@@ -490,6 +487,9 @@ int main(int argc, char *argv[])
         if (input_tail->kind != T_eof)
             fatal("Preprocessor output has no end-of-file token");
     }
+
+    if (library)
+        input_tokens = add_library(library, input_tokens);
 
     if (expand_only) {
         emit_preprocessed_token(input_tokens);

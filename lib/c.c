@@ -922,7 +922,7 @@ void __format_to_buf(fmtbuf_t *fmtbuf,
             }
             __format_int(fmtbuf, lo, hi, conv, flags, width, precision);
             break;
-#if defined(__riscv)
+#if defined(__riscv) && defined(__SHECC_FLOATING__) /* a program uses them */
         case 'f':
         case 'F':
         case 'e':

@@ -31164,6 +31164,39 @@ int main(void)
 }
 EOF
 
+begin_category "Embedded library" "only what a program uses comes along"
+
+# A variable length array needs functions that the program does not name.
+try_ 42 << EOF
+typedef int number;
+int plain(int n) { int a[n]; a[n - 1] = 3; return a[n - 1]; }
+int second(int n) { int x = 1, *p = &x, a[n]; a[n - 1] = 4; return a[n - 1] + *p; }
+int named(int n) { number (a)[n]; a[0] = 5; return a[0]; }
+int typed(int n) { static int b[4]; char a[n]; a[0] = b[0]; return sizeof a; }
+int inner(int n) { for (int i = 0; i < 1; i++) { if (n) { const number *a[n]; a[0] = 0; return a[0] ? 0 : 6; } } return 0; }
+int bound(int n) { char a[sizeof(int) * n + 3]; return sizeof a; }
+int main(void)
+{
+    return plain(2) + second(2) + named(2) + typed(4) + inner(2) + bound(4);
+}
+EOF
+
+# One function brings along those it uses, through macros too.
+try_output 0 "2026-12-25 5 a" << 'EOF'
+#include <ctype.h>
+#include <stdio.h>
+#include <time.h>
+#define APPLY(f, x) f(x)
+int main(void)
+{
+    time_t when = 1798156800;
+    struct tm *t = gmtime(&when);
+    int (*lower)(int) = tolower;
+    printf("%d-%d-%d %d %c\n", t->tm_year + 1900, t->tm_mon + 1, t->tm_mday, APPLY(strlen, "12345"), lower('A'));
+    return 0;
+}
+EOF
+
 begin_category "Floating point" "float and double, where the target lowers them"
 
 if [ "$HAS_FLOATING" = "1" ]; then
