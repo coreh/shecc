@@ -133,6 +133,11 @@ static void mark_native_references(const vir_function_t *graph)
     }
 }
 
+/* Where a program begins: main(), or __start() if a library defines one to do
+ * something before and after main(). Both get argc and argv.
+ */
+static func_t *entry_func;
+
 static void lower_native_function(func_t *func, bool global)
 {
     vir_function_t *graph = (vir_function_t *) vir_frontend_function(func);
@@ -145,7 +150,7 @@ static void lower_native_function(func_t *func, bool global)
     if (!global) {
         func->stack_size = machine.stack_size;
         func->passes_stack_args = machine.passes_stack_args;
-        if (!strcmp(func->return_def.var_name, "main"))
+        if (func == entry_func)
             MAIN_BB = machine.entry;
     } else {
         int scratch_base =
@@ -199,9 +204,11 @@ static void compile_native_vir(const char *output)
         vir_frontend_optimize(global);
         mark_native_references(global);
     }
-    func_t *main_func = find_func("main");
-    if (main_func)
-        mark_native_used(main_func);
+    entry_func = dynlink ? NULL : find_func("__start");
+    if (!entry_func || !vir_frontend_function(entry_func))
+        entry_func = find_func("main");
+    if (entry_func)
+        mark_native_used(entry_func);
     else
         for (func_t *func = FUNC_LIST.head; func; func = func->next)
             if (vir_frontend_function(func))

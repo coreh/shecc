@@ -77,10 +77,15 @@
 #define MAX_IMPLICIT_ARRAY 256
 #define MAX_BB_PRED 128
 #define MAX_BB_DOM_SUCC 64
+/* First sizes of buffers that grow. A port to a small machine may choose
+ * smaller ones in config.
+ */
+#ifndef MAX_CODE
 #define MAX_CODE 262144
 #define MAX_DATA 262144
 #define MAX_SYMTAB 65536
 #define MAX_STRTAB 65536
+#endif
 #define MAX_HEADER 1024
 #define MAX_PROGRAM_HEADER 1024
 #define MAX_SECTION_HEADER 1024
@@ -113,9 +118,11 @@
 /* Default capacities for common data structures, with the arena sizes taken
  * from typical usage patterns.
  */
+#ifndef DEFAULT_ARENA_SIZE
 #define DEFAULT_ARENA_SIZE 262144 /* 256 KiB - standard default */
 #define SMALL_ARENA_SIZE 65536    /* 64 KiB - for small allocations */
 #define LARGE_ARENA_SIZE 524288   /* 512 KiB - for token storage */
+#endif
 #define DEFAULT_FUNCS_SIZE 64
 #define DEFAULT_SRC_FILE_COUNT 8
 

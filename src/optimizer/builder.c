@@ -217,6 +217,8 @@ static arena_t *native_arena(native_function_t *ctx)
 static void native_require(bool ok, const char *operation)
 {
     if (!ok) {
+        if (vir_out_of_memory())
+            fatal("Out of memory");
         fprintf(stderr, "VIR construction failed: %s\n", operation);
         fatal("Invalid native VIR construction");
     }

@@ -326,6 +326,7 @@ typedef struct {
  */
 #define VIR_ARENA_BLOCK_SIZE 4000
 
+bool vir_out_of_memory(void);
 void vir_function_init(vir_function_t *func, int arena_block_size);
 
 /* Copy the live graph into a fresh arena and release the old one. False only

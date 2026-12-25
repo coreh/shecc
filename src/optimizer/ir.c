@@ -352,6 +352,14 @@ static void vir_arena_release(vir_arena_t *arena)
 }
 
 /* Allocation for a caller that writes every byte itself. */
+/* Tells a graph that did not fit from one that is wrong. */
+static bool vir_memory_ran_out;
+
+bool vir_out_of_memory(void)
+{
+    return vir_memory_ran_out;
+}
+
 static void *vir_arena_alloc_raw(vir_arena_t *arena, int size)
 {
     const int align = sizeof(void *);
@@ -378,8 +386,10 @@ static void *vir_arena_alloc_raw(vir_arena_t *arena, int size)
         if (arena->capacity > INT_MAX - capacity)
             return NULL;
         block = malloc(sizeof(*block) + capacity - 1);
-        if (!block)
+        if (!block) {
+            vir_memory_ran_out = true;
             return NULL;
+        }
         block->next = arena->head;
         block->capacity = capacity;
         block->used = 0;

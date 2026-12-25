@@ -392,6 +392,25 @@ bool is_floating_item(const char *text, const item_t *item)
     return false;
 }
 
+/* A port to another system appends its own library to lib/c.c. Of two functions
+ * with one name the later one stays.
+ */
+void drop_replaced_items(const char *text)
+{
+    for (int i = 0; i < items_idx; i++)
+        for (int j = i + 1; j < items_idx; j++)
+            if (ITEMS[i].kind == ITEM_FUNCTION &&
+                ITEMS[j].kind == ITEM_FUNCTION &&
+                text[ITEMS[i].end - 2] == '}' &&
+                text[ITEMS[j].end - 2] == '}' &&
+                !strcmp(ITEMS[i].names[0], ITEMS[j].names[0])) {
+                ITEMS[i].kind = ITEM_ALWAYS;
+                ITEMS[i].end = ITEMS[i].start;
+                ITEMS[i].names[0][0] = 0;
+                break;
+            }
+}
+
 /* Emit the library as three functions: libc_names() tells __n() the name of
  * every function and the number of its item, and __a() the items that are
  * always there. libc_item() either tells __u() the items one of them uses or
@@ -404,6 +423,7 @@ void load_items(char *file)
     int part = 0;
 
     find_items(source);
+    drop_replaced_items(source->elements);
     snprintf(line, sizeof(line), "#define LIBC_ITEMS %d\n", items_idx);
     write_str(line);
     for (int i = 0; i < items_idx; i++) {

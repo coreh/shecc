@@ -434,14 +434,14 @@ void cfg_flatten(void)
         /* Under static linking, "__syscall" must be generated to allow the
          * program to invoke system calls.
          *
-         * "__syscall" consists of 9 instructions, preceded by 7 initial
+         * "__syscall" consists of 9 instructions, preceded by 5 initial
          * instructions because the global-init call is an AUIPC/JALR pair.
-         * Consequently, "__syscall" starts at byte 28 and the subsequent
-         * function (GLOBAL_FUNC) starts at byte 64.
+         * Consequently, "__syscall" starts at byte 20 and the subsequent
+         * function (GLOBAL_FUNC) starts at byte 56.
          */
         func = find_func("__syscall");
-        func->bbs->elf_offset = 28;
-        elf_offset = 64;
+        func->bbs->elf_offset = 20;
+        elf_offset = 56;
 
         /* setjmp and longjmp follow it, when the program calls them. */
         func = find_func("setjmp");
@@ -1602,25 +1602,29 @@ void code_generate(void)
          */
         global_stack_size = ALIGN_UP(GLOBAL_FUNC->stack_size, RV32_ALIGNMENT);
         emit(__addi(__s0, __sp, 0));
+
+        /* The global objects lie in .bss, whose zeros the system provides. */
+        int objects = ALIGN_UP(elf_bss_start, RV32_ALIGNMENT);
+
+        elf_bss_size = objects - elf_bss_start + global_stack_size;
+        emit_rv32_split_address(false, __gp, __gp, objects);
     }
 
     /* Next, the main wrapper performs:
-     *   1. allocate global stack
+     *   1. allocate global stack, under dynamic linking
      *   2. jump to global init function
      *   3. call the main function
      */
-    emit_rv32_split_address(false, __t0, __t0, global_stack_size);
-    emit(__sub(__sp, __sp, __t0));
-    emit(__addi(__gp, __sp, 0)); /* Set up global pointer */
-
-    /* A static image runs first on untouched stack memory, which reads as zero,
-     * but a dynamic one follows the loader and glibc's startup over the same
-     * memory. Clear the global stack so a global with no initializer starts at
-     * zero there too, storing from the top word down; t0 still holds 'ofs', a
-     * nonzero multiple of four. No libc call is involved, so this holds with
-     * --no-libc as well.
-     */
     if (dynlink) {
+        emit_rv32_split_address(false, __t0, __t0, global_stack_size);
+        emit(__sub(__sp, __sp, __t0));
+        emit(__addi(__gp, __sp, 0)); /* Set up global pointer */
+
+        /* The loader and glibc's startup have used this memory. Clear the
+         * global stack so a global with no initializer starts at zero, storing
+         * from the top word down; t0 still holds 'ofs', a nonzero multiple of
+         * four. No libc call is involved, so this holds with --no-libc as well.
+         */
         emit(__addi(__t0, __t0, -4));
         emit(__add(__t1, __gp, __t0));
         emit(__sw(__zero, __t1, 0));

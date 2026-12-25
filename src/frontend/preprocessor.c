@@ -134,6 +134,14 @@ bool is_macro_defined(char *name)
  */
 bool is_builtin_system_header(const char *name)
 {
+#ifdef PLATFORM_HEADERS
+    /* A port whose library declares more lists its other headers in config. */
+    static const char *const headers[] = {PLATFORM_HEADERS};
+
+    for (int i = 0; i < (int) (sizeof(headers) / sizeof(*headers)); i++)
+        if (!strcmp(name, headers[i]))
+            return true;
+#endif
     return !strcmp(name, "assert.h") || !strcmp(name, "ctype.h") ||
            !strcmp(name, "errno.h") || !strcmp(name, "float.h") ||
            !strcmp(name, "limits.h") || !strcmp(name, "stdarg.h") ||

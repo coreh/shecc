@@ -175,6 +175,7 @@ static token_t *add_library(token_t *declarations, token_t *tk)
     if (!dynlink) {
         libc_functions = hashmap_create(1024);
         libc_names();
+        use_libc_function("__start");
         find_libc_uses(tk);
         while (libc_waiting_idx)
             libc_item(libc_waiting[--libc_waiting_idx], false);
