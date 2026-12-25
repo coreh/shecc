@@ -624,7 +624,8 @@ static void native_write(native_function_t *ctx,
 static vir_call_abi_type_t native_abi(const var_t *var)
 {
     vir_call_abi_type_t type = {native_type(var), native_unsigned(var),
-                                var && var->type && var->type->is_bool};
+                                var && var->type && var->type->is_bool,
+                                is_floating_value(var)};
     if (type.is_bool) {
         type.type = VIR_TYPE_I8;
         type.is_unsigned = false;
@@ -664,7 +665,7 @@ static void native_flush_call(native_function_t *ctx, var_t *result)
     abi.is_variadic = signature && signature->va_args;
     abi.result = signature && !signature->returns_aggregate
                      ? native_abi(&signature->return_def)
-                     : (vir_call_abi_type_t) {type, false, false};
+                     : (vir_call_abi_type_t) {type, false, false, false};
     if (signature && signature->returns_aggregate)
         abi.result.type = type = VIR_TYPE_VOID;
     if (ctx->target)
@@ -1128,6 +1129,10 @@ void vir_frontend_note_insn(basic_block_t *cursor,
                                rd),
             native_type(rd), native_unsigned(rs1));
         break;
+    case OP_float_sqrt:
+        value = native_float_cast(ctx, block, VIR_OP_FSQRT, native_type(rd),
+                                  native_read(ctx, cursor, rs1));
+        break;
     case OP_negate:
     case OP_bit_not:
     case OP_log_not:
@@ -1383,8 +1388,12 @@ void vir_frontend_begin(func_t *func)
     for (int i = 0; i < func->num_params; i++) {
         var_t *param = &func->param_defs[i];
         native_source_info(ctx, param)->is_parameter = true;
-        vir_value_t *value =
-            vir_block_add_param(&ctx->graph, entry, native_type(param));
+        vir_value_t *value = vir_block_add_param(
+            &ctx->graph, entry,
+            param->is_promoted_param ? VIR_TYPE_I64 : native_type(param));
+        if (param->is_promoted_param)
+            value = native_float_cast(ctx, entry, VIR_OP_FNARROW, VIR_TYPE_I32,
+                                      value);
         native_write(ctx, func->bbs, param, value);
     }
     int count = func->num_params + func->returns_aggregate;
@@ -1394,18 +1403,20 @@ void vir_frontend_begin(func_t *func)
         arena_alloc(GENERAL_ARENA, sizeof(*slots) * (count + 1));
     int n = 0;
     if (func->returns_aggregate) {
-        types[n] = (vir_call_abi_type_t) {VIR_TYPE_PTR, false, false};
+        types[n] = (vir_call_abi_type_t) {VIR_TYPE_PTR, false, false, false};
         slots[n++] = native_root(ctx, &func->sret_def)->slot;
     }
     for (int i = 0; i < func->num_params; i++, n++) {
         types[n] = native_abi(&func->param_defs[i]);
+        if (func->param_defs[i].is_promoted_param)
+            types[n].type = VIR_TYPE_I64;
         slots[n] = func->param_defs[i].is_aggregate_param
                        ? (unsigned int) -1
                        : native_root(ctx, &func->param_defs[i])->slot;
     }
     ctx->signature.result =
         func->returns_aggregate
-            ? (vir_call_abi_type_t) {VIR_TYPE_VOID, false, false}
+            ? (vir_call_abi_type_t) {VIR_TYPE_VOID, false, false, false}
             : native_abi(&func->return_def);
     ctx->signature.params = types;
     ctx->signature.param_slots = slots;

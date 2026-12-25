@@ -117,6 +117,8 @@ void read_func_parameters_with_sret(func_t *func,
                 func->param_defs[param_num].ptr_level)
                 param =
                     resize_var(parent, bb, param, &func->param_defs[param_num]);
+            if (func->param_defs[param_num].is_promoted_param)
+                param = convert_floating(parent, bb, param, TY_double);
         } else if (is_floating_value(param) &&
                    param->type->size == TY_float->size) {
             /* The default promotions also apply without a prototype. */
@@ -686,6 +688,25 @@ void read_builtin_va_start(block_t *parent, basic_block_t **bb)
     add_insn(parent, *bb, OP_va_start, value, NULL, NULL, 0, NULL);
     add_insn(parent, *bb, OP_write, NULL, destination, value, PTR_SIZE, NULL);
     opstack_push(require_temp_typed_var(parent, TY_void));
+}
+
+/* __builtin_sqrt(x), which the <math.h> functions are built on, is the square
+ * root instruction of the target.
+ */
+void read_builtin_sqrt(block_t *parent, basic_block_t **bb)
+{
+    var_t *operand, *root;
+
+    require_floating_support();
+    lex_expect(T_identifier);
+    lex_expect(T_open_bracket);
+    read_assignment_or_expression(parent, bb);
+    operand = convert_floating(parent, bb, opstack_pop(), TY_double);
+    lex_expect(T_close_bracket);
+    root = require_temp_typed_var(parent, TY_double);
+    add_insn(parent, *bb, OP_float_sqrt, root, operand, NULL, TY_double->size,
+             NULL);
+    opstack_push(root);
 }
 
 void read_builtin_va_arg(block_t *parent, basic_block_t **bb)

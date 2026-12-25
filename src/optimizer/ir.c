@@ -2035,6 +2035,8 @@ static bool vir_unary_types_valid(const vir_function_t *func,
     if (opcode == VIR_OP_INTTOPTR)
         return result == VIR_TYPE_PTR &&
                vir_integer_type_width(operand) == func->pointer_bits;
+    if (opcode == VIR_OP_FSQRT)
+        return result == operand && vir_type_is_i32_or_i64(result);
     if (opcode == VIR_OP_FWIDEN)
         return operand == VIR_TYPE_I32 && result == VIR_TYPE_I64;
     if (opcode == VIR_OP_FNARROW)
@@ -9436,6 +9438,7 @@ static void vir_print_call_abi_type(const vir_call_abi_type_t *type, FILE *out)
 {
     fprintf(out, "%s%s", vir_type_name(type->type),
             type->is_bool       ? ".bool"
+            : type->is_floating ? ".floating"
             : type->is_unsigned ? ".unsigned"
                                 : "");
 }

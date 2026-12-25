@@ -1529,6 +1529,8 @@ static void read_expr_operand_body(block_t *parent, basic_block_t **bb)
             read_builtin_va_start(parent, bb);
         } else if (!strcmp(token, "__builtin_va_arg")) {
             read_builtin_va_arg(parent, bb);
+        } else if (!strcmp(token, "__builtin_sqrt")) {
+            read_builtin_sqrt(parent, bb);
         } else if (!strcmp(token, "__func__")) {
             if (!parent->func || !parent->func->return_def.var_name[0])
                 error_at("__func__ is only defined inside a function",

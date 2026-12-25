@@ -560,11 +560,7 @@ bool function_signature_has_floating(const func_t *signature)
     return false;
 }
 
-/* Whether calls of @func pass or return a floating value by its prototype. They
- * travel in general registers, as in the soft-float ABI, so such a function can
- * only be one that shecc compiled. A variadic argument travels there in every
- * RISC-V ABI.
- */
+/* Whether calls of @func pass or return a floating value by its prototype. */
 bool function_passes_floating(const func_t *func)
 {
     if (is_floating_value(&func->return_def))

@@ -50,6 +50,8 @@ typedef enum {
     /* misc */
     rv_lui = 55 /* 0b0110111 */,
     rv_auipc = 23 /* 0b0010111 */,
+    rv_flw = 8199 /* 0b0000111 + (2 << 12) */,
+    rv_fsw = 8231 /* 0b0100111 + (2 << 12) */,
     rv_fld = 12295 /* 0b0000111 + (3 << 12) */,
     rv_fsd = 12327 /* 0b0100111 + (3 << 12) */,
     rv_op_fp = 83 /* 0b1010011 */,
@@ -267,10 +269,13 @@ RV_INSN_R(__divu, rv_divu)
 RV_INSN_R(__mod, rv_mod)
 RV_INSN_R(__modu, rv_modu)
 
-/* The F and D extensions, on the scratch registers ft0 and ft1 alone: values
- * live in general registers, and each operation moves its operands across. An
- * f register has the number of an x register in the encoding.
+/* The F and D extensions. Values live in general registers: each operation
+ * moves its operands across to the scratch registers ft0 and ft1, and calls use
+ * fa0-fa7 for arguments and results. An f register has the number of an x
+ * register in the encoding.
  */
+RV_INSN_I(__flw, rv_flw)
+RV_INSN_S(__fsw, rv_fsw)
 RV_INSN_I(__fld, rv_fld)
 RV_INSN_S(__fsd, rv_fsd)
 

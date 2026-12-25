@@ -15,6 +15,10 @@
 #define PAGESIZE 4096
 #endif
 
+#define LIBM_SO "libm.so.6"
+
+bool function_passes_floating(const func_t *func);
+
 static bool elf_dynamic_sections_ready(const strbuf_t *relplt)
 {
     return !dynlink ||
@@ -647,7 +651,7 @@ void elf_generate_dynamic_sections(void)
      * .plt section is generated at the code generation phase.
      */
     int dymsym_idx = 1, func_plt_ofs, st_name = 0;
-    int libdl_name = 0;
+    int libdl_name = 0, libm_name = 0;
     int rel_offset;
 
     /* .interp section */
@@ -683,6 +687,19 @@ void elf_generate_dynamic_sections(void)
         elf_write_str(dynamic_sections.elf_dynstr, LIBDL_SO);
         elf_write_byte(dynamic_sections.elf_dynstr, 0);
         st_name += strlen(LIBDL_SO) + 1;
+    }
+
+    /* The host keeps the functions of <math.h> in a library of its own. */
+    bool uses_libm = false;
+
+    for (func_t *func = FUNC_LIST.head; func && !uses_libm; func = func->next)
+        uses_libm =
+            func->is_used && !func->bbs && function_passes_floating(func);
+    if (uses_libm) {
+        libm_name = st_name;
+        elf_write_str(dynamic_sections.elf_dynstr, LIBM_SO);
+        elf_write_byte(dynamic_sections.elf_dynstr, 0);
+        st_name += strlen(LIBM_SO) + 1;
     }
 
     /* Perform the following steps for each external function.
@@ -726,9 +743,14 @@ void elf_generate_dynamic_sections(void)
                          ELF32_ST_INFO(1, 2), 0);
         dymsym_idx += 1;
 
-        elf_write_str(dynamic_sections.elf_dynstr, func->return_def.var_name);
+        /* The host library has the functions of <math.h> under their names. */
+        const char *name = func->return_def.var_name;
+
+        if (!strncmp(name, MATH_PREFIX, strlen(MATH_PREFIX)))
+            name += strlen(MATH_PREFIX);
+        elf_write_str(dynamic_sections.elf_dynstr, name);
         elf_write_byte(dynamic_sections.elf_dynstr, 0);
-        st_name += strlen(func->return_def.var_name) + 1;
+        st_name += strlen(name) + 1;
 
         func->plt_offset = func_plt_ofs;
 
@@ -831,6 +853,8 @@ void elf_generate_dynamic_sections(void)
     elf_write_dyn(dynamic_sections.elf_dynamic, 0x1, 0x1);
     if (libdl_name)
         elf_write_dyn(dynamic_sections.elf_dynamic, 0x1, libdl_name);
+    if (libm_name)
+        elf_write_dyn(dynamic_sections.elf_dynamic, 0x1, libm_name);
 
     if (imm_binding) {
         elf_write_dyn(dynamic_sections.elf_dynamic, 0x18,

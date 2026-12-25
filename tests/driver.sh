@@ -31168,7 +31168,75 @@ begin_category "Floating point" "float and double, where the target lowers them"
 
 if [ "$HAS_FLOATING" = "1" ]; then
     try_file 42 "$(< "$TESTS_DIR/floating.txt")" "$TESTS_DIR/floating.c"
-    try_file 0 "$(< "$TESTS_DIR/floating-printf.txt")" "$TESTS_DIR/floating-printf.c"
+    for name in printf calls header math; do
+        try_file 0 "$(< "$TESTS_DIR/floating-$name.txt")" "$TESTS_DIR/floating-$name.c"
+    done
+
+    # Changing the sign of a value must not write one word of the result over the
+    # other word of the operand when their registers overlap by half.
+    try_output 0 "1 7
+4 -10000000012
+1 7
+4 -10000000025" << 'EOF'
+#include <stdio.h>
+void p(int n, double v) { printf("%d %.0f\n", n, v); }
+int ci(float v) { return v > -2e9f && v < 2e9f ? (int) v : 78; }
+double fn0(double a, float b) { return a * b - 1; }
+float fn1(float a, double b) { return a + b; }
+double fn2(float a, float b) { return a < b ? a : b / 3; }
+void f0(int a0, short a1, float a2, double a3) {
+    double v0 = 1;
+    double v1 = -fn0(a3, 1);
+    float v2 = fn2(v1 + 1, 1 + a0);
+    for (int i = 0; i < 2; i++) {
+        if (v1 / a1) v0 = 7;
+        p(1, v0);
+        a2 -= 1;
+        a1 = ci(fn1(1, 1) / 1) & 127;
+        v1 -= 13;
+        p(4, v1);
+    }
+}
+int main(void) { f0(3, 1, 1e5f, 1e10); return 0; }
+EOF
+
+    # A program without <math.h> may use its names for something else.
+    try_ 26 << EOF
+static double log(int x) { return x; }
+typedef int float_t;
+enum { round = 5 };
+int exp = 6;
+int main(void) { float_t sin = 12; return log(3) + round + exp + sin; }
+EOF
+
+    # strtod() rounds once, however long the text, and says where it stopped.
+    try_ 0 << EOF
+#include <math.h>
+#include <stdlib.h>
+int check(const char *text, double value, int length)
+{
+    char *end;
+    double got = strtod(text, &end);
+    return got != value || signbit(got) != signbit(value) || end - text != length;
+}
+int main(void)
+{
+    char digits[1200];
+    for (int i = 0; i < 1199; i++) digits[i] = '0';
+    digits[0] = '1';
+    digits[1] = '.';
+    digits[1198] = '1';
+    digits[1199] = 0;
+    return check("  -1.5e1x", -15, 8) + check("0x1.8p1", 3, 7) +
+           check("1e", 1, 1) + check("0x", 0, 1) + check(".", 0, 0) +
+           check("-0", -0.0, 2) + check("infinity", INFINITY, 8) +
+           check("9007199254740993", 9007199254740992.0, 16) +
+           check("9007199254740993.0000000000000000000000001", 9007199254740994.0, 42) +
+           check("1e400", HUGE_VAL, 5) + check("4.9e-324", 4.9e-324, 8) +
+           check(digits, 1, 1199) + (strtof("16777217.0000001", 0) != 16777218.0F) +
+           !isnan(atof("nan"));
+}
+EOF
 
     # An exact tie of a hexadecimal conversion rounds to even too, and infinity
     # and NaN are never padded with zeros.
@@ -31238,6 +31306,11 @@ int main(void) { return 0; }
 EOF
     try_compile_error_message "switch controlling expression must have integer type" << EOF
 int main(void) { double d = 1; switch (d) { default: return 0; } }
+EOF
+else
+    try_compile_error_message "Floating point types are not yet supported" << EOF
+#include <math.h>
+int main(void) { return 0; }
 EOF
 fi
 

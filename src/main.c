@@ -232,13 +232,6 @@ static void compile_native_vir(const char *output)
                          function_source_name(func));
                 error_at(message, NULL);
             }
-            if (function_passes_floating(func)) {
-                snprintf(message, MAX_LINE_LEN,
-                         "external function '%s' with floating arguments or "
-                         "result is not yet supported",
-                         function_source_name(func));
-                error_at(message, NULL);
-            }
             if (func->returns_aggregate) {
                 snprintf(message, MAX_LINE_LEN,
                          "aggregate-return function '%s' has its address taken "

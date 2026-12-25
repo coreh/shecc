@@ -78,6 +78,8 @@ static void read_identifier_list_declarations(func_t *func)
             param->is_register = is_register;
             param->is_aggregate_param =
                 is_record_type(param->type) && !param->ptr_level;
+            param->is_promoted_param =
+                is_floating_value(param) && param->type == TY_float;
             if (!lex_accept(T_comma))
                 break;
             decl = &base;
@@ -101,6 +103,8 @@ static void read_identifier_list_declarations(func_t *func)
 static bool identifier_list_param_matches(const var_t *defined,
                                           const var_t *declared)
 {
+    if (defined->is_promoted_param)
+        return is_floating_value(declared) && declared->type == TY_double;
     if (parameter_changes_under_default_promotion(defined))
         return !declared->ptr_level && !declared->type->ptr_level &&
                !declared->is_func && declared->type == TY_int;

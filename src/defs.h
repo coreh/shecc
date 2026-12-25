@@ -31,6 +31,9 @@
 /* Limitations */
 #define MAX_TOKEN_LEN 256
 #define MAX_ID_LEN 64
+
+/* What the embedded runtime puts before the names of <math.h>. */
+#define MATH_PREFIX "__math_"
 #define MAX_LINE_LEN 256
 
 /* A string literal after its adjacent pieces are decoded and joined. Each piece
@@ -46,6 +49,9 @@
  * already bounds by MAX_ID_LEN; a narrower buffer rejects valid tags.
  */
 #define MAX_TYPE_LEN MAX_ID_LEN
+
+/* Floating registers for arguments, on the target that has them. */
+#define MAX_FLOATING_ARGS_IN_REG 8
 
 /* Declaration limit, and with MAX_ARGS_IN_REG it also sizes the outgoing
  * stack-argument area every frame reserves (see add_func() in globals.c). A
@@ -396,6 +402,15 @@ typedef enum {
     OP_float_to_uint,
     OP_float_widen,
     OP_float_narrow,
+    OP_float_sqrt,
+
+    /* The floating argument register numbered src1 to and from a general one,
+     * or the frame slot at src0.
+     */
+    OP_write_float_reg,
+    OP_read_float_reg,
+    OP_load_float_reg,
+    OP_store_float_reg,
 
     OP_cast
 } opcode_t;
@@ -644,6 +659,9 @@ struct var {
      * hidden incoming pointer instead of an address of a scalar slot.
      */
     bool is_aggregate_param;
+
+    /* An old-style float parameter, which its callers pass as double. */
+    bool is_promoted_param;
 };
 
 typedef struct func func_t;

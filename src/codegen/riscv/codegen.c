@@ -562,6 +562,7 @@ static int riscv_bitwise_imm_insn(opcode_t op, rv_reg dest, rv_reg src, int imm)
 #define RV_FP_MUL 0x08
 #define RV_FP_DIV 0x0c
 #define RV_FP_RESIZE 0x20
+#define RV_FP_SQRT 0x2c
 #define RV_FP_COMPARE 0x50
 #define RV_FP_TO_INT 0x60
 #define RV_FP_FROM_INT 0x68
@@ -594,13 +595,16 @@ static void rv_float_enter(rv_reg target,
     emit(__fld(target, __sp, 0));
 }
 
-static void rv_float_leave(rv_reg low, rv_reg high, bool is_double)
+static void rv_float_leave(rv_reg low,
+                           rv_reg high,
+                           rv_reg source,
+                           bool is_double)
 {
     if (!is_double) {
-        emit(rv_encode_float(RV_FP_MOVE_TO_X, 0, false, low, RV_FT0, __zero));
+        emit(rv_encode_float(RV_FP_MOVE_TO_X, 0, false, low, source, __zero));
         return;
     }
-    emit(__fsd(RV_FT0, __sp, 0));
+    emit(__fsd(source, __sp, 0));
     emit(__lw(low, __sp, 0));
     emit(__lw(high, __sp, 4));
 }
@@ -643,6 +647,10 @@ static void emit_rv_float(vir_mop_t *mop)
         emit(rv_encode_float(RV_FP_RESIZE, RV_FP_DYNAMIC, false, RV_FT0, RV_FT0,
                              __ra));
         break;
+    case OP_float_sqrt:
+        emit(rv_encode_float(RV_FP_SQRT, RV_FP_DYNAMIC, wide_source, RV_FT0,
+                             RV_FT0, __zero));
+        break;
     default:
         rv_float_enter(RV_FT1, rv_reg_of(mop->src1), rv_reg_of(mop->src1_hi),
                        wide_source);
@@ -662,8 +670,42 @@ static void emit_rv_float(vir_mop_t *mop)
     }
     if (operation != RV_FP_COMPARE && mop->op != OP_float_to_int &&
         mop->op != OP_float_to_uint)
-        rv_float_leave(rd, rd_hi, wide_result);
+        rv_float_leave(rd, rd_hi, RV_FT0, wide_result);
     if (wide_source || wide_result)
+        emit(__addi(__sp, __sp, 16));
+}
+
+/* Move a floating argument or result between fa0-fa7 and where the allocator
+ * keeps it.
+ */
+static void emit_rv_float_argument(vir_mop_t *mop)
+{
+    rv_reg target = (rv_reg) ((int) __a0 + mop->src1);
+    int disp;
+
+    if (mop->op == OP_load_float_reg || mop->op == OP_store_float_reg) {
+        rv_reg base = rv_memory_base(__sp, mop->src0, 0, &disp);
+        bool is_double = mop->size_bytes == 8;
+
+        if (mop->op == OP_load_float_reg)
+            emit(is_double ? __fld(target, base, disp)
+                           : __flw(target, base, disp));
+        else
+            emit(is_double ? __fsd(target, base, disp)
+                           : __fsw(target, base, disp));
+        return;
+    }
+
+    bool is_double = mop->src0_hi >= 0 || mop->dest_hi >= 0;
+    if (is_double)
+        emit(__addi(__sp, __sp, -16));
+    if (mop->op == OP_write_float_reg)
+        rv_float_enter(target, rv_reg_of(mop->src0), rv_reg_of(mop->src0_hi),
+                       is_double);
+    else
+        rv_float_leave(rv_reg_of(mop->dest), rv_reg_of(mop->dest_hi), target,
+                       is_double);
+    if (is_double)
         emit(__addi(__sp, __sp, 16));
 }
 
@@ -1318,7 +1360,14 @@ void emit_mop(vir_mop_t *mop)
     case OP_float_to_uint:
     case OP_float_widen:
     case OP_float_narrow:
+    case OP_float_sqrt:
         emit_rv_float(mop);
+        return;
+    case OP_write_float_reg:
+    case OP_read_float_reg:
+    case OP_load_float_reg:
+    case OP_store_float_reg:
+        emit_rv_float_argument(mop);
         return;
     case OP_negate:
         emit(__sub(rd, __zero, rs1));

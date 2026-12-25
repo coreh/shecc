@@ -227,8 +227,10 @@ merges, effects, and ABI information are represented alongside those values.
   operations from `VIR_OP_SITOF` to `VIR_OP_FLE` interpret them. They are
   pure, and integer rewrites such as identity removal or constant folding
   never apply to them, because signed zeros, NaN, and rounding would make the
-  results differ. The parser folds floating constant
-  expressions with the integer-only arithmetic in `frontend/floating.c`.
+  results differ. The parser folds floating constant expressions with the
+  integer-only arithmetic in `frontend/floating.c`.
+  Lowering moves arguments and results to and from the floating registers of
+  the calling convention, which the call signature marks.
 - Source variables, SSA values, physical storage, and analysis data have
   separate identities. Dominance, loops, SCCP, GVN, liveness, and allocation
   tables belong to their passes and are invalidated after relevant CFG changes.

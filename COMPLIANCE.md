@@ -69,7 +69,7 @@ This document tracks compliance gaps and non-standard behaviors.
 | `unsigned` | Supported | Unsigned char/short/int/long families, arithmetic, conversions, and ABI paths are implemented. |
 | `signed` | Supported | Signed scalar spellings, including signed char, are distinct and parsed. |
 | `float` | Partial | IEEE 754 single precision on RISC-V, with the F extension; the other targets reject floating values. |
-| `double` | Partial | IEEE 754 double precision on RISC-V, with the D extension. Values travel in general registers, so calls of external functions with floating arguments or results are rejected; variadic arguments follow the RISC-V ABI. There is no `<math.h>` or `strtod`, and casts of floating constants are not integer constant expressions. |
+| `double` | Partial | IEEE 754 double precision on RISC-V, with the D extension. Arguments and results follow the ilp32d calling convention, except that records are passed by address. `<float.h>`, `<math.h>`, and `strtod` are available, but without `errno`, `<fenv.h>`, or `<tgmath.h>`. The functions of `<math.h>` need the header: a declaration written by hand finds none unless the program is linked dynamically. Casts of floating constants are not integer constant expressions. |
 | `long double` | Partial | The same representation as `double` on RISC-V, where the platform ABI uses a 16-byte format. |
 | Bit-fields | Supported | `_Bool`, `int`, and `unsigned int` fields pack least-significant-bit first in their conventional allocation units; narrow unsigned fields receive C99 integer promotion. |
 

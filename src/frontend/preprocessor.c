@@ -142,7 +142,8 @@ bool is_builtin_system_header(const char *name)
            !strcmp(name, "signal.h") || !strcmp(name, "wchar.h") ||
            !strcmp(name, "stdio.h") || !strcmp(name, "stdlib.h") ||
            !strcmp(name, "string.h") || !strcmp(name, "sys/stat.h") ||
-           !strcmp(name, "time.h") || !strcmp(name, "setjmp.h");
+           !strcmp(name, "math.h") || !strcmp(name, "time.h") ||
+           !strcmp(name, "setjmp.h");
 }
 
 void define_builtin_object_macro(const char *name,
@@ -468,6 +469,149 @@ void install_float_header(void)
         LIMIT_FLOATING("LDBL_MIN", "2.2250738585072014e-308L");
         LIMIT_FLOATING("LDBL_EPSILON", "2.2204460492503131e-16L");
     }
+}
+
+/* A function-like macro of <math.h>, of x or of x and y. The tokens of
+ * @replacement are separated by spaces.
+ */
+static void define_math_macro(const char *name,
+                              const char *second_param,
+                              const char *replacement)
+{
+    static const builtin_macro_token_t tokens[] = {
+        {T_open_bracket, "("}, {T_close_bracket, ")"},
+        {T_comma, ","},        {T_question, "?"},
+        {T_colon, ":"},        {T_eq, "=="},
+        {T_gt, ">"},           {T_lt, "<"},
+        {T_ge, ">="},          {T_le, "<="},
+        {T_sizeof, "sizeof"},  {T_numeric, "4"},
+        {T_numeric, "0"},      {T_minus, "-"},
+        {T_bit_or, "|"},
+    };
+    macro_t *macro = new_builtin_function_macro(name, "x", second_param);
+    token_t *tail = NULL;
+    char spelling[MAX_ID_LEN];
+
+    while (*replacement) {
+        builtin_macro_token_t token = {T_identifier, NULL};
+        int len = 0;
+
+        while (*replacement && *replacement != ' ')
+            spelling[len++] = *replacement++;
+        spelling[len] = 0;
+        if (*replacement)
+            replacement++;
+        for (int i = 0; i < (int) (sizeof(tokens) / sizeof(*tokens)); i++)
+            if (!strcmp(spelling, tokens[i].literal))
+                token.kind = tokens[i].kind;
+        token.literal = intern_string(spelling);
+        append_builtin_macro_tokens(&macro->replacement, &tail, &token, 1);
+    }
+    hashmap_put_borrowed(MACROS, macro->name, macro);
+}
+
+/* Name the version of the function @name with @suffix, which the embedded
+ * runtime keeps under a reserved name.
+ */
+static void define_math_function(const char *name, const char *suffix)
+{
+    char spelling[MAX_ID_LEN];
+
+    snprintf(spelling, MAX_ID_LEN, "%s%s", name, suffix);
+    macro_t *macro = new_macro(intern_string(spelling));
+    snprintf(spelling, MAX_ID_LEN, MATH_PREFIX "%s%s", name, suffix);
+    macro->replacement = new_token(T_identifier, &synth_built_in_loc, 1);
+    macro->replacement->literal = intern_string(spelling);
+    hashmap_put_borrowed(MACROS, macro->name, macro);
+}
+
+/* The functions of <math.h> come with the embedded runtime, and its macros from
+ * here.
+ */
+void install_math_header(void)
+{
+    static const char *const functions[] = {
+        "acos",   "asin",      "atan",     "cos",       "sin",     "tan",
+        "acosh",  "asinh",     "atanh",    "cosh",      "sinh",    "tanh",
+        "exp",    "exp2",      "expm1",    "log",       "log10",   "log1p",
+        "log2",   "logb",      "cbrt",     "fabs",      "sqrt",    "erf",
+        "erfc",   "lgamma",    "tgamma",   "ceil",      "floor",   "nearbyint",
+        "rint",   "round",     "trunc",    "atan2",     "hypot",   "pow",
+        "fmod",   "remainder", "copysign", "nextafter", "fdim",    "fmax",
+        "fmin",   "frexp",     "ldexp",    "scalbn",    "scalbln", "nexttoward",
+        "ilogb",  "lrint",     "llrint",   "lround",    "llround", "modf",
+        "remquo", "fma",       "nan",
+    };
+
+    for (int i = 0; i < (int) (sizeof(functions) / sizeof(*functions)); i++) {
+        define_math_function(functions[i], "");
+        define_math_function(functions[i], "f");
+        define_math_function(functions[i], "l");
+    }
+    define_builtin_object_macro("float_t", T_identifier, "float");
+    define_builtin_object_macro("double_t", T_identifier, "double");
+
+    define_math_macro(
+        "fpclassify", NULL,
+        "( sizeof ( x ) == 4 ? __fpclassifyf ( x ) : __fpclassify ( x ) )");
+    define_math_macro("isfinite", NULL, "__finite ( x )");
+    define_math_macro("isinf", NULL, "__isinf ( x )");
+    define_math_macro("isnan", NULL, "__isnan ( x )");
+    define_math_macro("isnormal", NULL, "( fpclassify ( x ) == 4 )");
+    define_math_macro("signbit", NULL, "__signbit ( x )");
+    define_math_macro("isgreater", "y", "( ( x ) > ( y ) )");
+    define_math_macro("isgreaterequal", "y", "( ( x ) >= ( y ) )");
+    define_math_macro("isless", "y", "( ( x ) < ( y ) )");
+    define_math_macro("islessequal", "y", "( ( x ) <= ( y ) )");
+    define_math_macro("islessgreater", "y",
+                      "( __math_fabs ( ( x ) - ( y ) ) > 0 )");
+    define_math_macro("isunordered", "y", "( __isnan ( x ) | __isnan ( y ) )");
+
+    /* A constant beyond the range of its type is infinite. */
+    LIMIT_FLOATING("INFINITY", "1e999F");
+    LIMIT_FLOATING("HUGE_VALF", "1e999F");
+    LIMIT_FLOATING("HUGE_VAL", "1e999");
+    LIMIT_FLOATING("HUGE_VALL", "1e999L");
+
+    static const builtin_macro_token_t not_a_number[] = {
+        {T_open_bracket, "("}, {T_floating, "0.0F"},   {T_divide, "/"},
+        {T_floating, "0.0F"},  {T_close_bracket, ")"},
+    };
+    macro_t *macro = new_macro("NAN");
+    token_t *tail = NULL;
+
+    append_builtin_macro_tokens(&macro->replacement, &tail, not_a_number,
+                                sizeof(not_a_number) / sizeof(*not_a_number));
+    hashmap_put_borrowed(MACROS, macro->name, macro);
+
+    /* The classes have the numbers the host library gives them. */
+    LIMIT_OBJECT("FP_NAN", "0");
+    LIMIT_OBJECT("FP_INFINITE", "1");
+    LIMIT_OBJECT("FP_ZERO", "2");
+    LIMIT_OBJECT("FP_SUBNORMAL", "3");
+    LIMIT_OBJECT("FP_NORMAL", "4");
+    LIMIT_NEGATIVE("FP_ILOGB0", "2147483647");
+    LIMIT_OBJECT("FP_ILOGBNAN", "2147483647");
+    LIMIT_OBJECT("MATH_ERRNO", "1");
+    LIMIT_OBJECT("MATH_ERREXCEPT", "2");
+    LIMIT_OBJECT("math_errhandling", "2");
+    if (strict_c99)
+        return;
+
+    /* Not in C99, but programs expect them. */
+    LIMIT_FLOATING("M_E", "2.71828182845904523536");
+    LIMIT_FLOATING("M_LOG2E", "1.44269504088896340736");
+    LIMIT_FLOATING("M_LOG10E", "0.434294481903251827651");
+    LIMIT_FLOATING("M_LN2", "0.693147180559945309417");
+    LIMIT_FLOATING("M_LN10", "2.30258509299404568402");
+    LIMIT_FLOATING("M_PI", "3.14159265358979323846");
+    LIMIT_FLOATING("M_PI_2", "1.57079632679489661923");
+    LIMIT_FLOATING("M_PI_4", "0.785398163397448309616");
+    LIMIT_FLOATING("M_1_PI", "0.318309886183790671538");
+    LIMIT_FLOATING("M_2_PI", "0.636619772367581343076");
+    LIMIT_FLOATING("M_2_SQRTPI", "1.12837916709551257390");
+    LIMIT_FLOATING("M_SQRT2", "1.41421356237309504880");
+    LIMIT_FLOATING("M_SQRT1_2", "0.707106781186547524401");
 }
 
 /* A C null pointer constant may be the integer constant expression 0. */
@@ -798,6 +942,13 @@ bool resolve_angle_include(token_t *open,
     }
     if (!strcmp(name, "float.h")) {
         install_float_header();
+        return false;
+    }
+    if (!strcmp(name, "math.h")) {
+#if ELF_MACHINE != ELF_MACHINE_RV32
+        error_at("Floating point types are not yet supported", &open->location);
+#endif
+        install_math_header();
         return false;
     }
     if (!strcmp(name, "stddef.h")) {

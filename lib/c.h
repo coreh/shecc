@@ -258,3 +258,111 @@ typedef long long jmp_buf[64];
 int setjmp(jmp_buf env);
 void longjmp(jmp_buf env, int val);
 #endif
+
+#if defined(__riscv)
+/* The floating functions of <stdlib.h>. */
+double strtod(const char *text, char **end);
+float strtof(const char *text, char **end);
+long double strtold(const char *text, char **end);
+double atof(const char *text);
+
+/* <math.h>. The header maps the ordinary names to these, so that a program
+ * without it is free to use log or round for something else.
+ */
+
+int __fpclassify(double x);
+int __fpclassifyf(float x);
+int __isnan(double x);
+int __isinf(double x);
+int __finite(double x);
+int __signbit(double x);
+
+/* The three versions of each function, for double, float and long double. */
+#define __MATH_UNARY(name)  \
+    double name(double x);  \
+    float name##f(float x); \
+    long double name##l(long double x);
+#define __MATH_BINARY(name)          \
+    double name(double x, double y); \
+    float name##f(float x, float y); \
+    long double name##l(long double x, long double y);
+#define __MATH_WITH(name, other)     \
+    double name(double x, other y);  \
+    float name##f(float x, other y); \
+    long double name##l(long double x, other y);
+#define __MATH_TO(name, result) \
+    result name(double x);      \
+    result name##f(float x);    \
+    result name##l(long double x);
+
+__MATH_UNARY(__math_acos)
+__MATH_UNARY(__math_asin)
+__MATH_UNARY(__math_atan)
+__MATH_UNARY(__math_cos)
+__MATH_UNARY(__math_sin)
+__MATH_UNARY(__math_tan)
+__MATH_UNARY(__math_acosh)
+__MATH_UNARY(__math_asinh)
+__MATH_UNARY(__math_atanh)
+__MATH_UNARY(__math_cosh)
+__MATH_UNARY(__math_sinh)
+__MATH_UNARY(__math_tanh)
+__MATH_UNARY(__math_exp)
+__MATH_UNARY(__math_exp2)
+__MATH_UNARY(__math_expm1)
+__MATH_UNARY(__math_log)
+__MATH_UNARY(__math_log10)
+__MATH_UNARY(__math_log1p)
+__MATH_UNARY(__math_log2)
+__MATH_UNARY(__math_logb)
+__MATH_UNARY(__math_cbrt)
+__MATH_UNARY(__math_fabs)
+__MATH_UNARY(__math_sqrt)
+__MATH_UNARY(__math_erf)
+__MATH_UNARY(__math_erfc)
+__MATH_UNARY(__math_lgamma)
+__MATH_UNARY(__math_tgamma)
+__MATH_UNARY(__math_ceil)
+__MATH_UNARY(__math_floor)
+__MATH_UNARY(__math_nearbyint)
+__MATH_UNARY(__math_rint)
+__MATH_UNARY(__math_round)
+__MATH_UNARY(__math_trunc)
+__MATH_BINARY(__math_atan2)
+__MATH_BINARY(__math_hypot)
+__MATH_BINARY(__math_pow)
+__MATH_BINARY(__math_fmod)
+__MATH_BINARY(__math_remainder)
+__MATH_BINARY(__math_copysign)
+__MATH_BINARY(__math_nextafter)
+__MATH_BINARY(__math_fdim)
+__MATH_BINARY(__math_fmax)
+__MATH_BINARY(__math_fmin)
+__MATH_WITH(__math_frexp, int *)
+__MATH_WITH(__math_ldexp, int)
+__MATH_WITH(__math_scalbn, int)
+__MATH_WITH(__math_scalbln, long)
+__MATH_WITH(__math_nexttoward, long double)
+__MATH_TO(__math_ilogb, int)
+__MATH_TO(__math_lrint, long)
+__MATH_TO(__math_llrint, long long)
+__MATH_TO(__math_lround, long)
+__MATH_TO(__math_llround, long long)
+#undef __MATH_UNARY
+#undef __MATH_BINARY
+#undef __MATH_WITH
+#undef __MATH_TO
+
+double __math_modf(double x, double *whole);
+float __math_modff(float x, float *whole);
+long double __math_modfl(long double x, long double *whole);
+double __math_remquo(double x, double y, int *quotient);
+float __math_remquof(float x, float y, int *quotient);
+long double __math_remquol(long double x, long double y, int *quotient);
+double __math_fma(double x, double y, double z);
+float __math_fmaf(float x, float y, float z);
+long double __math_fmal(long double x, long double y, long double z);
+double __math_nan(const char *tag);
+float __math_nanf(const char *tag);
+long double __math_nanl(const char *tag);
+#endif

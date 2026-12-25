@@ -243,6 +243,11 @@ static const unsigned short op_properties[] = {
     OP_PROPERTY(OP_float_to_uint, OP_DEST(OP_SRC0_REG))
     OP_PROPERTY(OP_float_widen, OP_DEST(OP_SRC0_REG))
     OP_PROPERTY(OP_float_narrow, OP_DEST(OP_SRC0_REG))
+    OP_PROPERTY(OP_float_sqrt, OP_DEST(OP_SRC0_REG))
+    OP_PROPERTY(OP_write_float_reg, OP_SRC0_REG)
+    OP_PROPERTY(OP_read_float_reg, OP_DEST(0))
+    OP_PROPERTY(OP_load_float_reg, 0)
+    OP_PROPERTY(OP_store_float_reg, 0)
     OP_PROPERTY(OP_cast, OP_DEST(OP_SRC0_REG))
 };
 /* clang-format on */
@@ -530,6 +535,7 @@ typedef struct {
 
 typedef struct {
     const vir_function_t *function;
+    const vir_call_signature_t *signature;
     vir_location_t *locations;
     basic_block_t **blocks;
     basic_block_t *block;
@@ -821,6 +827,7 @@ static opcode_t vir_machine_opcode(vir_opcode_t opcode)
         MAP(FTOUI, float_to_uint);
         MAP(FWIDEN, float_widen);
         MAP(FNARROW, float_narrow);
+        MAP(FSQRT, float_sqrt);
         MAP(PTRTOINT, cast);
         MAP(INTTOPTR, cast);
     default:
@@ -1075,9 +1082,18 @@ static void vir_machine_flush_successor(vir_lower_t *lower,
     }
 }
 
-static int vir_machine_arg_start(vir_lower_t *lower,
-                                 int cursor,
+/* Where the next argument goes: the argument words used so far, on into the
+ * stack, and the floating argument registers used.
+ */
+typedef struct {
+    int word, floating;
+} vir_arg_cursor_t;
+
+static int vir_machine_arg_place(vir_lower_t *lower,
+                                 vir_arg_cursor_t *cursor,
                                  vir_value_t *value,
+                                 const vir_call_signature_t *signature,
+                                 int index,
                                  bool variadic);
 
 /* Pins hold their registers for the whole function, so the local allocator
@@ -1541,10 +1557,14 @@ static bool vir_machine_slots(vir_lower_t *lower)
     for (int id = 0; id < count; id++)
         param_source[id] = -1;
     {
-        int cursor = 0;
+        vir_arg_cursor_t place = {0, 0};
+        int index = 0;
         for (vir_value_t *param = function->blocks->params; param;
              param = param->param_next) {
-            cursor = vir_machine_arg_start(lower, cursor, param, false);
+            int cursor = vir_machine_arg_place(
+                lower, &place, param, lower->signature, index++, false);
+            if (cursor < 0)
+                continue;
             int words = vir_machine_pair(lower, param) ? 2 : 1;
 
             /* A parameter left where it arrives needs no move at entry, and the
@@ -1747,15 +1767,30 @@ done:
     return success;
 }
 
-static int vir_machine_arg_start(vir_lower_t *lower,
-                                 int cursor,
+/* The first word of the argument @value, number @index of @signature, or ~n for
+ * floating argument register n, moving @cursor past it. Of the targets only
+ * RISC-V has floating types. Its calling convention passes a named floating
+ * argument in a floating register while one is left, and a variadic one as an
+ * integer of the same size.
+ */
+static int vir_machine_arg_place(vir_lower_t *lower,
+                                 vir_arg_cursor_t *cursor,
                                  vir_value_t *value,
+                                 const vir_call_signature_t *signature,
+                                 int index,
                                  bool variadic)
 {
-    if (vir_machine_pair(lower, value) &&
-        (ELF_MACHINE != 0xf3 || variadic || cursor >= MAX_ARGS_IN_REG))
-        return ALIGN_UP(cursor, 2);
-    return cursor;
+    bool pair = vir_machine_pair(lower, value);
+    int start = cursor->word;
+
+    if (signature && signature->params &&
+        signature->params[index].is_floating && !variadic &&
+        cursor->floating < MAX_FLOATING_ARGS_IN_REG)
+        return ~cursor->floating++;
+    if (pair && (ELF_MACHINE != 0xf3 || variadic || start >= MAX_ARGS_IN_REG))
+        start = ALIGN_UP(start, 2);
+    cursor->word = start + (pair ? 2 : 1);
+    return start;
 }
 
 /* Word-sized transfers keep pair lanes in the same dependency graph as scalars.
@@ -1829,7 +1864,8 @@ static void vir_machine_parallel(vir_lower_t *lower,
 
 static void vir_machine_call(vir_lower_t *lower, vir_effect_t *effect)
 {
-    int cursor = 0, count = 0;
+    int count = 0;
+    vir_arg_cursor_t place = {0, 0};
     vir_transfer_t *copies = calloc(effect->arg_count + 1, 2 * sizeof(*copies));
     if (!copies)
         fatal("VIR: cannot allocate call transfers");
@@ -1841,10 +1877,21 @@ static void vir_machine_call(vir_lower_t *lower, vir_effect_t *effect)
         vir_value_t *argument = effect->args[index];
         vir_location_t *location = &lower->locations[argument->id];
         int words = vir_machine_pair(lower, argument) ? 2 : 1;
-        cursor = vir_machine_arg_start(
-            lower, cursor, argument,
+        int cursor = vir_machine_arg_place(
+            lower, &place, argument, effect->signature, index,
             effect->signature->is_variadic &&
                 index >= effect->signature->fixed_param_count);
+        if (cursor < 0) {
+            /* No later transfer touches a floating register. */
+            bool resident = location->reg >= 0;
+            instruction = vir_machine_insn(
+                lower, resident ? OP_write_float_reg : OP_load_float_reg);
+            instruction->src0 = resident ? location->reg : location->slot;
+            instruction->src0_hi = resident ? location->high : -1;
+            instruction->src1 = ~cursor;
+            instruction->size_bytes = words * 4;
+            continue;
+        }
         for (int word = 0; word < words; word++) {
             int abi_word = cursor + word;
             copies[count++] = (vir_transfer_t) {
@@ -1856,7 +1903,6 @@ static void vir_machine_call(vir_lower_t *lower, vir_effect_t *effect)
                 effect->signature->params[index].is_unsigned || words == 2,
                 true};
         }
-        cursor += words;
     }
     if (effect->callee_value) {
         vir_location_t *location = &lower->locations[effect->callee_value->id];
@@ -1919,6 +1965,13 @@ static void vir_machine_call(vir_lower_t *lower, vir_effect_t *effect)
         if (location->high >= 0)
             lower->owners[1] = effect->result->id;
         lower->locked = 0;
+        if (effect->signature && effect->signature->result.is_floating) {
+            instruction = vir_machine_insn(lower, OP_read_float_reg);
+            instruction->dest = 0;
+            instruction->dest_hi = location->high;
+            instruction->src1 = 0;
+            instruction->size_bytes = location->high >= 0 ? 8 : 4;
+        }
         vir_machine_normalize(lower, effect->result);
         lower->locked = 0;
         if (location->fixed >= 0) {
@@ -2418,20 +2471,27 @@ static void vir_machine_save_argument(vir_lower_t *lower,
  */
 static void vir_machine_parameters(vir_lower_t *lower)
 {
-    int cursor = 0;
+    vir_arg_cursor_t place = {0, 0};
+    int index = 0;
     for (vir_value_t *value = lower->function->blocks->params; value;
          value = value->param_next) {
         vir_location_t *location = &lower->locations[value->id];
         int words = vir_machine_pair(lower, value) ? 2 : 1;
         int width = vir_machine_width(lower, value->type);
-        cursor = vir_machine_arg_start(lower, cursor, value, false);
-        int source = cursor;
-        cursor += words;
+        int source = vir_machine_arg_place(lower, &place, value,
+                                           lower->signature, index++, false);
         if (!value->uses)
             continue;
-        bool resident = width >= 4 && cursor <= MAX_ARGS_IN_REG &&
+        bool resident = width >= 4 && source >= 0 &&
+                        source + words <= MAX_ARGS_IN_REG &&
                         (words == 1 || !(source & 1));
-        if (!resident)
+        if (source < 0) {
+            vir_mop_t *instruction =
+                vir_machine_insn(lower, OP_store_float_reg);
+            instruction->src0 = location->slot;
+            instruction->src1 = ~source;
+            instruction->size_bytes = width;
+        } else if (!resident)
             for (int word = 0; word < words; word++)
                 vir_machine_save_argument(lower, source + word,
                                           location->slot + word * PTR_SIZE,
@@ -2469,7 +2529,7 @@ bool vir_lower_machine(const vir_function_t *function,
     vir_dominance_t dominance = {0};
     int outgoing = 0, copy_count = 0, variadic_base = -1, object_end = 0;
     vir_value_t *parameter;
-    int cursor = 0;
+    vir_arg_cursor_t place = {0, 0};
     int *objects = NULL;
     bool success = false;
 
@@ -2481,6 +2541,7 @@ bool vir_lower_machine(const vir_function_t *function,
         return false;
     memset(&lower, 0, sizeof(lower));
     lower.function = function;
+    lower.signature = signature;
     lower.global_offset = global_offset;
     lower.global_context = global_context;
     lower.locations =
@@ -2498,23 +2559,21 @@ bool vir_lower_machine(const vir_function_t *function,
              effect = effect->next) {
             if (effect->kind != VIR_EFFECT_CALL)
                 continue;
-            cursor = 0;
-            for (int index = 0; index < effect->arg_count; index++) {
-                cursor = vir_machine_arg_start(
-                    &lower, cursor, effect->args[index],
-                    effect->signature && effect->signature->is_variadic &&
-                        index >= effect->signature->fixed_param_count);
-                cursor += vir_machine_pair(&lower, effect->args[index]) ? 2 : 1;
-            }
-            if (cursor > outgoing)
-                outgoing = cursor;
-
             /* ABI signedness and the variadic boundary belong to VIR, so
              * lowering never guesses them from source function metadata.
              */
             if (!effect->signature ||
                 effect->signature->param_count != effect->arg_count)
                 goto unsupported;
+            memset(&place, 0, sizeof(place));
+            for (int index = 0; index < effect->arg_count; index++)
+                vir_machine_arg_place(
+                    &lower, &place, effect->args[index], effect->signature,
+                    index,
+                    effect->signature->is_variadic &&
+                        index >= effect->signature->fixed_param_count);
+            if (place.word > outgoing)
+                outgoing = place.word;
         }
         for (vir_value_t *value = block->head; value; value = value->next)
             if ((value->opcode == VIR_OP_GLOBAL_ADDR && !global_offset) ||
@@ -2554,19 +2613,20 @@ bool vir_lower_machine(const vir_function_t *function,
     for (int index = 0; index < function->next_value_id; index++)
         objects[index] = -1;
     if (signature->is_variadic) {
-        cursor = 0;
+        memset(&place, 0, sizeof(place));
         parameter = function->blocks->params;
         for (int index = 0; index < signature->param_count; index++) {
-            cursor = vir_machine_arg_start(&lower, cursor, parameter, false);
+            int cursor = vir_machine_arg_place(&lower, &place, parameter,
+                                               signature, index, false);
             unsigned int slot = signature->param_slots
                                     ? signature->param_slots[index]
                                     : (unsigned int) -1;
-            if (slot != (unsigned int) -1) {
+            /* One from a floating register gets a home of its own below. */
+            if (slot != (unsigned int) -1 && cursor >= 0) {
                 if (slot >= (unsigned int) function->next_value_id)
                     goto unsupported;
                 objects[slot] = variadic_base + cursor * PTR_SIZE;
             }
-            cursor += vir_machine_pair(&lower, parameter) ? 2 : 1;
             parameter = parameter->param_next;
         }
         if (signature->va_start_slot != (unsigned int) -1) {
@@ -2574,7 +2634,7 @@ bool vir_lower_machine(const vir_function_t *function,
                 (unsigned int) function->next_value_id)
                 goto unsupported;
             objects[signature->va_start_slot] =
-                variadic_base + cursor * PTR_SIZE;
+                variadic_base + place.word * PTR_SIZE;
         }
     }
     for (vir_block_t *block = function->blocks; block; block = block->next) {
@@ -2628,9 +2688,17 @@ bool vir_lower_machine(const vir_function_t *function,
             int returned = block->return_value
                                ? vir_machine_read(&lower, block->return_value)
                                : -1;
+            if (block->return_value && signature->result.is_floating) {
+                instruction = vir_machine_insn(&lower, OP_write_float_reg);
+                instruction->src0 = returned;
+                instruction->src0_hi =
+                    lower.locations[block->return_value->id].high;
+                instruction->src1 = 0;
+                returned = -1;
+            }
             instruction = vir_machine_insn(&lower, OP_return);
             instruction->src0 = returned;
-            if (block->return_value) {
+            if (returned >= 0) {
                 instruction->src0_hi =
                     lower.locations[block->return_value->id].high;
                 instruction->size_bytes =
@@ -2684,6 +2752,9 @@ bool vir_lower_machine(const vir_function_t *function,
                 accessed = instruction->src0 + instruction->size_bytes;
             else if (instruction->op == OP_store)
                 accessed = instruction->src1 + instruction->size_bytes;
+            else if (instruction->op == OP_load_float_reg ||
+                     instruction->op == OP_store_float_reg)
+                accessed = instruction->src0 + instruction->size_bytes;
             else if (instruction->op == OP_address_of)
                 accessed = instruction->src0 + PTR_SIZE;
             if (accessed > output->stack_size)
